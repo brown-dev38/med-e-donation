@@ -211,3 +211,109 @@ textarea.admin-input { resize: vertical; }
 .admin-modal-form .admin-field-block .admin-field { margin-top: 12px; }
 .admin-modal-form .admin-role-options:disabled label { cursor: not-allowed; opacity: .6; }
 .admin-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+
+/* Review modal (ตรวจสลิป / ยืนยันนำส่งสรรพากร) and the pop-up after each step */
+.rv-modal .ant-modal-title { font-size: 16px; }
+.rv-grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 20px; align-items: start; }
+.rv-slip { margin: 0; position: sticky; top: 0; }
+.rv-slip img { display: block; width: 100%; max-height: 68vh; object-fit: contain; background: #f4f6f2; border: 1px solid #e1e8dc; border-radius: 10px; }
+.rv-slip figcaption { margin-top: 8px; font-size: 12px; color: #7b8776; }
+.rv-side { display: grid; gap: 14px; min-width: 0; }
+.rv-side .admin-review { padding: 14px; border: 1px solid #c9dcc8; border-radius: 12px; }
+.rv-side .admin-warning { margin: 0; }
+.rv-side-links { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12px; }
+.rv-side-links button { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+.rv-facts { font-size: 13px; }
+.rv-facts th { width: 38%; padding: 8px 12px; background: #f7faf5; color: #6f7d68; font-size: 12px; font-weight: 500; text-align: left; white-space: normal; vertical-align: top; }
+.rv-facts td { padding: 8px 12px; overflow-wrap: anywhere; }
+.rv-facts tr.rv-strong td { color: #204d3c; font-weight: 600; font-size: 14px; }
+.admin-panel > .rv-facts { border: 1px solid #eef2eb; border-radius: 8px; overflow: hidden; }
+
+.rv-result-head { display: flex; gap: 14px; align-items: center; padding: 14px; border-radius: 12px; background: #f1f8f2; }
+.rv-result-head h3 { margin: 0; font-size: 16px; color: #204d3c; }
+.rv-result-head p { margin: 2px 0 0; font-size: 12px; color: #6f7d68; }
+.rv-result-icon { display: grid; place-items: center; flex-shrink: 0; width: 38px; height: 38px; border-radius: 50%; background: #32745b; color: #fff; font-size: 18px; }
+.rv-actions { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.rv-actions li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 14px; border: 1px solid #e4ebe0; border-radius: 10px; }
+.rv-actions li > div { display: grid; gap: 2px; min-width: 0; }
+.rv-actions strong { font-size: 14px; color: #243e34; }
+.rv-actions span { font-size: 12px; color: #7b8776; overflow-wrap: anywhere; }
+.rv-actions .admin-button { flex-shrink: 0; }
+
+.admin-row-actions { white-space: nowrap; }
+.admin-row-actions > * + * { margin-left: 10px; }
+.admin-table td .admin-inline-link { font-size: 12px; }
+.admin-warning .admin-table-wrap { margin-top: 10px; }
+
+@media (max-width: 860px) {
+  .rv-grid { grid-template-columns: 1fr; }
+  .rv-slip { position: static; }
+  .rv-slip img { max-height: 46vh; }
+  .rv-actions li { flex-direction: column; align-items: stretch; }
+}
+.admin-muted { color: #9aa59a; }
+
+/* e-Donation export: period picker and selectable list */
+.ex-period { display: grid; gap: 14px; }
+.ex-modes { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 10px; background: #f1f5ee; width: fit-content; max-width: 100%; }
+.ex-modes a { padding: 7px 14px; border-radius: 7px; color: #5f6e58; font-size: 13px; text-decoration: none; white-space: nowrap; }
+.ex-modes a:hover { color: #204d3c; }
+.ex-modes a[aria-current="page"] { background: #fff; color: #204d3c; font-weight: 600; box-shadow: 0 1px 3px #0000001a; }
+.ex-period-form { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; }
+.ex-field { display: grid; gap: 4px; min-width: 170px; font-size: 12px; color: #7b8776; }
+.ex-flags { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-left: auto; }
+.ex-flags .admin-check { margin-top: 0; }
+.ex-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: #7b8776; }
+.ex-chip { padding: 4px 12px; border: 1px solid #d6e2d2; border-radius: 999px; background: #fff; color: #32745b; text-decoration: none; }
+.ex-chip:hover { border-color: #9cc1a6; }
+.ex-chip[aria-current="true"] { background: #32745b; border-color: #32745b; color: #fff; }
+.ex-period-label { font-size: 13px; font-weight: 600; color: #204d3c; }
+.ex-period-label small { font-weight: 400; color: #7b8776; }
+.ex-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.ex-search { flex: 1 1 280px; max-width: 460px; }
+.ex-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ex-selection { margin: 0 0 12px; font-size: 13px; color: #5f6e58; }
+.ex-clear { padding: 0; border: 0; background: none; cursor: pointer; }
+.ex-table .ex-check { width: 40px; text-align: center; }
+.ex-table .ex-check input { width: 16px; height: 16px; accent-color: #32745b; cursor: pointer; }
+.ex-table tbody tr { cursor: pointer; }
+.ex-table tbody tr.is-selected { background: #f1f8f2; }
+@media (max-width: 720px) {
+  .ex-flags { margin-left: 0; }
+  .ex-field { min-width: 0; flex: 1 1 140px; }
+  .ex-actions, .ex-actions .admin-button { width: 100%; }
+}
+.admin-export-preview .admin-table-wrap + .admin-hint { margin-top: 12px; }
+
+/* Export for the finance office, from the donation list */
+.dx-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -6px 0 16px; font-size: 12px; color: #7b8776; }
+.dx-filter .ex-chip { padding: 4px 12px; border: 1px solid #d6e2d2; border-radius: 999px; background: #fff; color: #32745b; text-decoration: none; }
+.dx-filter .ex-chip[aria-current="page"] { background: #32745b; border-color: #32745b; color: #fff; }
+.dx-bar { position: sticky; top: calc(var(--header-h, 64px) + 8px); z-index: 5; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; padding: 10px 14px; border: 1px solid #e1e8dc; border-radius: 12px; background: #fff; font-size: 13px; color: #5f6e58; }
+.dx-bar.is-active { border-color: #9cc1a6; background: #f1f8f2; box-shadow: 0 6px 18px #2d56381a; }
+.dx-bar-text strong { color: #204d3c; }
+.dx-bar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dx-clear { padding: 0; border: 0; background: none; cursor: pointer; }
+.dx-col { width: 40px; text-align: center; }
+.dx-check { width: 16px; height: 16px; accent-color: #32745b; cursor: pointer; }
+.dx-badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 550; white-space: nowrap; }
+.dx-badge-pending { background: #fff4e0; color: #8a5a12; }
+.dx-badge-done { background: #e6f3ea; color: #24654a; }
+.rv-export-buttons { display: inline-flex; gap: 6px; flex-shrink: 0; }
+.rv-side-export { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.admin-table td:has(> .dx-badge), .admin-table .admin-ref { white-space: nowrap; }
+
+/* Live search, admin corrections, mailto */
+.sb-search { position: relative; }
+.sb-status { position: absolute; right: 70px; font-size: 12px; color: #7b8776; pointer-events: none; }
+.admin-search .sb-clear { background: #fff; color: #5f6e58; border: 1px solid #dde4d8; }
+.mg-panel { border-color: #ecd9b8; }
+.mg-form { display: grid; gap: 6px; justify-items: start; }
+.mg-form .admin-input, .mg-form textarea { width: 100%; }
+.mg-form .admin-field { margin-top: 6px; }
+.mg-danger { margin-top: 18px; padding-top: 14px; border-top: 1px dashed #ecc5b9; }
+.mg-danger-title { margin: 0; font-weight: 600; color: #9a3a22; font-size: 13px; }
+.mg-deleted { margin-bottom: 12px; }
+.mt-note p { margin: 4px 0; }
+.rv-email-buttons { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; flex-shrink: 0; }
+.admin-resend + .admin-button { margin-top: 8px; }

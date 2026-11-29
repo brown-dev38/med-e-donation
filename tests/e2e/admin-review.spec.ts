@@ -10,6 +10,7 @@ import { hashPassword } from "../../lib/password";
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
 const storageRoot = path.resolve(process.env.SLIP_STORAGE_DIR?.trim() || "storage");
 const password = randomBytes(24).toString("hex");
+const CHECKS = [/ยอดเงินและวัน–เวลา/, /ชื่อผู้บริจาคตรงกับ/, /เลขผู้เสียภาษี 13 หลักถูกต้อง/];
 
 let prisma: ReturnType<typeof createDatabaseClient>;
 let userId: number;
@@ -24,7 +25,7 @@ function taxIdWithCheckDigit(first12: string) {
   return `${first12}${(11 - (sum % 11)) % 10}`;
 }
 
-async function createDonation(suffix: string, taxId: string) {
+async function createDonation(suffix: string, taxId: string, email: string | null = "review-e2e@example.test") {
   const slipFilePath = `slips/e2e/${randomBytes(8).toString("hex")}.png`;
   await mkdir(path.join(storageRoot, "slips/e2e"), { recursive: true });
   await writeFile(path.join(storageRoot, slipFilePath), PNG);
@@ -34,7 +35,7 @@ async function createDonation(suffix: string, taxId: string) {
       referenceNo: `E2E-${suffix}-${randomBytes(4).toString("hex")}`,
       fundId, donorType: "INDIVIDUAL", donorPrefix: "นาย", donorName: `ผู้ทดสอบ ${suffix}`,
       taxIdEncrypted: encryptTaxId(taxId), taxIdMasked: maskTaxId(taxId), taxIdHash: hashTaxId(taxId),
-      phone: "0812345678", email: "review-e2e@example.test", amount: "1500.00",
+      phone: "0812345678", email, amount: "1500.00",
       transferDate: new Date("2026-11-01T00:00:00Z"), transferTime: new Date(`1970-01-01T10:${String(donationIds.length).padStart(2, "0")}:00Z`),
       slipFilePath, slipFileHash: randomBytes(32).toString("hex"),
     },
@@ -73,6 +74,8 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  const items = await prisma.edonationExportItem.findMany({ where: { donationId: { in: donationIds } }, select: { batchId: true } });
+  await prisma.edonationExportBatch.deleteMany({ where: { batchId: { in: [...new Set(items.map((item) => item.batchId))] } } }); // items cascade
   const certificates = await prisma.acknowledgementCertificate.findMany({ where: { donationId: { in: donationIds } }, select: { pdfFilePath: true } });
   for (const certificate of certificates) if (certificate.pdfFilePath) await rm(path.join(storageRoot, certificate.pdfFilePath), { force: true });
   await removeOutboxMail("review-e2e@example.test");
@@ -93,76 +96,125 @@ test("slip images require an admin session", async ({ request }) => {
   expect(response.status()).toBe(401);
 });
 
-test("admin reviews a slip, reveals the tax ID and approves it", async ({ page }) => {
+test("staff confirm a payment in the modal, then email, download and export from the pop-up; then confirm the RD submission", async ({ page }) => {
   const taxId = taxIdWithCheckDigit("356010029481");
   const donation = await createDonation("approve", taxId);
   await signIn(page);
   await page.getByRole("complementary", { name: "เมนูผู้ดูแล" }).getByRole("link", { name: /^รายการบริจาค/ }).click();
   await expect(page.getByRole("heading", { name: "ตรวจสอบรายการบริจาค" })).toBeVisible();
-  await page.getByRole("link", { name: `เปิดรายการ ${donation.referenceNo}` }).click();
+  await page.getByRole("button", { name: `ตรวจสลิป ${donation.referenceNo}` }).click();
 
-  await expect(page.getByRole("heading", { name: donation.referenceNo })).toBeVisible();
-  const slip = page.getByRole("img", { name: /สลิปโอนเงินของรายการ/ });
+  // Step 1 happens in a modal: slip, facts table and the checklist.
+  const modal = page.locator(".rv-modal");
+  await expect(modal.getByText(`ตรวจสลิป · ${donation.referenceNo}`)).toBeVisible();
+  const slip = modal.getByRole("img", { name: /สลิปโอนเงินของรายการ/ });
   await expect(slip).toBeVisible();
-  expect(await slip.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
-
-  // The previous list page stays mounted but hidden after navigation, so scope to the tax ID field.
-  const taxIdField = page.locator(".admin-taxid");
+  await expect.poll(() => slip.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  const taxIdField = modal.locator(".admin-taxid");
   await expect(taxIdField).toContainText(maskTaxId(taxId));
-  await page.getByRole("button", { name: "แสดงเลขเต็ม" }).click();
+  await modal.getByRole("button", { name: "แสดงเลขเต็ม" }).click();
   await expect(taxIdField).toContainText(taxId);
 
-  const approve = page.getByRole("button", { name: "อนุมัติและออกใบอนุโมทนาบัตร" });
-  await expect(approve).toBeDisabled();
-  for (const label of [/ยอดเงินและวัน–เวลา/, /ชื่อผู้บริจาคตรงกับ/, /เลขผู้เสียภาษี 13 หลักถูกต้อง/]) await page.getByLabel(label).check();
-  await page.screenshot({ path: "test-results/admin-review.png", fullPage: true });
-  await approve.click();
-  await confirmModal(page, "อนุมัติ");
-  await expectToast(page, /อนุมัติแล้ว ออกเลขที่/);
+  const confirmPayment = modal.getByRole("button", { name: "ยืนยันรับเงินและออกใบอนุโมทนาบัตร" });
+  await expect(confirmPayment).toBeDisabled();
+  for (const label of CHECKS) await modal.getByLabel(label).check();
+  await page.waitForTimeout(300); // let the modal finish opening before the screenshot
+  await page.screenshot({ path: "test-results/admin-review-modal.png" });
+  await confirmPayment.click();
+  await confirmModal(page, "ยืนยันรับเงิน");
+  await expectToast(page, /ยืนยันรับเงินแล้ว ออกเลขที่ใบอนุโมทนาบัตร MEDUP-/);
 
-  await expect(page.getByRole("heading", { name: "ผลการตรวจสอบ" })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText(/MEDUP-\d{2}\/\d{4,}/).first()).toBeVisible();
-  const saved = await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId }, include: { certificate: true } });
+  // The pop-up stays open although the row left the "รอตรวจสลิป" list. No email was sent yet.
+  await expect(modal.getByText("ยืนยันรับเงินเรียบร้อย")).toBeVisible({ timeout: 30_000 });
+  await expect(modal.getByRole("heading", { name: /ออกใบอนุโมทนาบัตรเลขที่ MEDUP-\d{2}\/\d{4,}/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: `ตรวจสลิป ${donation.referenceNo}` })).toHaveCount(0);
+  let saved = await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId }, include: { certificate: true } });
   expect(saved.verificationStatus).toBe("WAITING_TREASURY_RD");
   expect(saved.slipVerifiedBy).toBe(userId);
-  expect(saved.certificate?.issuedBy).toBe(userId);
-  // Email 1: certificate PDF generated, stored and sent (to storage/outbox in development).
-  expect(saved.certificate?.emailSentStatus).toBe("SENT");
+  expect(saved.certificate?.emailSentStatus).toBe("PENDING");
   expect(saved.certificate?.pdfFilePath).toMatch(/^certificates\/\d{4}\/MEDUP-\d{2}-\d{4,}\.pdf$/);
-  const pdf = await page.request.get(`/admin/certificates/${donation.donationId}`);
-  expect(pdf.status()).toBe(200);
-  expect(pdf.headers()["content-type"]).toBe("application/pdf");
-  const pdfBytes = await pdf.body();
-  expect(pdfBytes.subarray(0, 4).toString()).toBe("%PDF");
-  await writeFile("test-results/certificate-e2e.pdf", pdfBytes);
-  const actions = (await prisma.auditLog.findMany({ where: { targetId: donation.donationId } })).map((log) => log.action).sort();
-  expect(actions).toEqual(["APPROVE_SLIP", "VIEW_TAX_ID"]);
-  await page.screenshot({ path: "test-results/admin-approved.png", fullPage: true });
+  await page.screenshot({ path: "test-results/admin-paid-popup.png" });
 
-  // Approval 2: keyed into the RD e-Donation system, confirmation email sent.
-  const approve2 = page.getByRole("button", { name: "อนุมัติครั้งที่ 2 และส่งอีเมลยืนยัน" });
-  await expect(approve2).toBeDisabled();
-  await page.getByLabel(/คีย์ข้อมูลเข้าระบบ e-Donation กรมสรรพากรเรียบร้อย/).check();
-  await approve2.click();
-  await confirmModal(page, "อนุมัติ");
-  await expectToast(page, "อนุมัติครั้งที่ 2 และส่งอีเมลยืนยันแล้ว");
-  await expect(page.getByText("อีเมลฉบับที่ 2 (ยืนยันสรรพากร)")).toBeVisible({ timeout: 30_000 });
+  await modal.getByRole("button", { name: "ส่งอีเมล", exact: true }).click();
+  await expectToast(page, "ส่งอีเมลถึง review-e2e@example.test แล้ว");
+  await expect(modal.getByRole("button", { name: /ส่งแล้ว/ })).toBeVisible();
+  saved = await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId }, include: { certificate: true } });
+  expect(saved.certificate?.emailSentStatus).toBe("SENT");
+
+  const pdfDownload = page.waitForEvent("download");
+  await modal.getByRole("link", { name: "ดาวน์โหลด", exact: true }).click();
+  const pdf = await readFile(await (await pdfDownload).path());
+  expect(pdf.subarray(0, 4).toString()).toBe("%PDF");
+  await writeFile("test-results/certificate-e2e.pdf", pdf);
+
+  const excelDownload = page.waitForEvent("download");
+  await modal.getByRole("button", { name: "Excel", exact: true }).click();
+  await confirmModal(page, "ส่งออก Excel");
+  expect((await excelDownload).suggestedFilename()).toMatch(/^e-donation-EXP-\d{6}-\d{2,}\.xlsx$/);
+  await expect.poll(async () => (await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId } })).edonationExportStatus).toBe("EXPORTED");
+  const actions = (await prisma.auditLog.findMany({ where: { targetId: donation.donationId } })).map((log) => log.action).sort();
+  expect(actions).toEqual(["APPROVE_SLIP", "DOWNLOAD_CERTIFICATE", "SEND_CERTIFICATE_EMAIL", "VIEW_TAX_ID"]);
+  await modal.locator(".ant-modal-footer").getByRole("button", { name: "ปิด" }).click();
+  await expect(modal).toBeHidden();
+
+  // Step 2, also in the modal, from the "รอยืนยันกองคลัง" tab; the certificate stays downloadable from the table.
+  await page.getByRole("navigation", { name: "กรองตามสถานะ" }).getByRole("link", { name: /^รอยืนยันกองคลัง/ }).click();
+  await expect(page.getByRole("link", { name: `ดาวน์โหลดใบอนุโมทนาบัตร ${donation.referenceNo}` })).toBeVisible();
+  await page.getByRole("button", { name: `ยืนยันนำส่งสรรพากร ${donation.referenceNo}` }).click();
+  const confirmRd = modal.getByRole("button", { name: "ยืนยันนำส่งสรรพากร", exact: true });
+  await expect(confirmRd).toBeDisabled();
+  await modal.getByLabel(/คีย์ข้อมูลเข้าระบบ e-Donation กรมสรรพากรเรียบร้อย/).check();
+  await confirmRd.click();
+  await confirmModal(page, "ยืนยัน");
+  await expectToast(page, "ยืนยันนำส่งสรรพากรแล้ว");
+  await expect(modal.getByText("ยืนยันนำส่งสรรพากรเรียบร้อย")).toBeVisible({ timeout: 30_000 });
+  expect((await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId } })).rdConfirmEmailSentAt).toBeNull();
+  await modal.getByRole("button", { name: "ส่งข้อความยืนยัน" }).click();
+  await expectToast(page, "ส่งอีเมลถึง review-e2e@example.test แล้ว");
+  await expect(modal.getByRole("button", { name: /ส่งแล้ว/ })).toBeVisible();
   const completed = await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId } });
   expect(completed.verificationStatus).toBe("COMPLETED_RD");
   expect(completed.rdSubmittedBy).toBe(userId);
   expect(completed.rdConfirmEmailSentAt).not.toBeNull();
-  await page.screenshot({ path: "test-results/admin-completed.png", fullPage: true });
+  await page.screenshot({ path: "test-results/admin-rd-popup.png" });
 });
 
-test("admin rejects a slip with a reason", async ({ page }) => {
+test("a donor without email: the pop-up offers the PDF download instead of email", async ({ page }) => {
+  const donation = await createDonation("noemail", taxIdWithCheckDigit("110170023070"), null);
+  await signIn(page);
+  await page.goto(`/admin/donations/${donation.donationId}`);
+  await page.getByRole("button", { name: `ตรวจสลิป ${donation.referenceNo}` }).click();
+  const modal = page.locator(".rv-modal");
+  for (const label of CHECKS) await modal.getByLabel(label).check();
+  await modal.getByRole("button", { name: "ยืนยันรับเงินและออกใบอนุโมทนาบัตร" }).click();
+  await confirmModal(page, "ยืนยันรับเงิน");
+  await expect(modal.getByText(/ผู้บริจาคไม่ได้ระบุอีเมล/)).toBeVisible({ timeout: 30_000 });
+  await expect(modal.getByRole("button", { name: "ส่งอีเมล", exact: true })).toBeDisabled();
+  await expect(modal.getByRole("link", { name: "ดาวน์โหลด", exact: true })).toBeVisible();
+});
+
+test("a new donation appears in an open list without reloading", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/admin/donations");
+  await expect(page.getByRole("heading", { name: "ตรวจสอบรายการบริจาค" })).toBeVisible();
+  await page.waitForTimeout(1_500); // let the first version check record the current state
+  const donation = await createDonation("live", taxIdWithCheckDigit("310050012345"));
+  await expect(page.getByRole("button", { name: `ตรวจสลิป ${donation.referenceNo}` })).toBeVisible({ timeout: 25_000 });
+  await expectToast(page, /มีรายการบริจาคใหม่รอตรวจสลิป/);
+});
+
+test("staff reject a slip with a reason", async ({ page }) => {
   const donation = await createDonation("reject", taxIdWithCheckDigit("310050012345"));
   await signIn(page);
   await page.goto(`/admin/donations/${donation.donationId}`);
-  await page.getByRole("button", { name: "ไม่อนุมัติ", exact: true }).click();
-  await page.getByLabel(/เหตุผลที่ไม่อนุมัติ/).fill("ไม่พบยอดเงินเข้าใน Book Bank");
-  await page.getByRole("button", { name: "บันทึกว่าไม่อนุมัติ" }).click();
+  await page.getByRole("button", { name: `ตรวจสลิป ${donation.referenceNo}` }).click();
+  const modal = page.locator(".rv-modal");
+  await modal.getByRole("button", { name: "ไม่อนุมัติ", exact: true }).click();
+  await modal.getByLabel(/เหตุผลที่ไม่อนุมัติ/).fill("ไม่พบยอดเงินเข้าใน Book Bank");
+  await modal.getByRole("button", { name: "บันทึกว่าไม่อนุมัติ" }).click();
   await confirmModal(page, "ไม่อนุมัติ");
   await expectToast(page, "บันทึกว่าไม่อนุมัติแล้ว");
+  await expect(modal).toBeHidden();
   await expect(page.getByText("ไม่พบยอดเงินเข้าใน Book Bank")).toBeVisible();
   const saved = await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId } });
   expect(saved.verificationStatus).toBe("REJECTED");

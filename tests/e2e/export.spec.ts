@@ -1,14 +1,14 @@
 import { randomBytes } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import ExcelJS from "exceljs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { createDatabaseClient } from "../../lib/database";
 import { confirmModal } from "./ui";
 import { encryptTaxId, hashTaxId, maskTaxId } from "../../lib/donor-crypto";
 import { hashPassword } from "../../lib/password";
 
 const password = randomBytes(24).toString("hex");
-// A fixed old transfer date keeps the test's rows apart from real development data.
-const DAY = "2020-01-15";
+const TAG = `ทดสอบส่งออก${randomBytes(3).toString("hex")}`; // unique name part, used to search the list
 let prisma: ReturnType<typeof createDatabaseClient>;
 let userId: number;
 let email: string;
@@ -23,32 +23,39 @@ function taxIdWithCheckDigit(first12: string) {
 // Leading zero on purpose: Excel must keep it as text.
 const TAX_ID = taxIdWithCheckDigit("010555012345");
 
-async function addDonation(name: string, needTaxDeduction: boolean, taxId: string) {
+async function addDonation(name: string, taxId: string, status: "WAITING_TREASURY_RD" | "PENDING_SLIP_CHECK" = "WAITING_TREASURY_RD", needTaxDeduction = true) {
   const donation = await prisma.donation.create({
     data: {
-      referenceNo: `E2E-EXP-${randomBytes(4).toString("hex")}`, fundId, donorType: "CORPORATE", donorPrefix: "บริษัท", donorName: name,
+      referenceNo: `E2E-EXP-${randomBytes(4).toString("hex")}`, fundId, donorType: "CORPORATE", donorPrefix: "บริษัท", donorName: `${name} ${TAG}`,
       taxIdEncrypted: encryptTaxId(taxId), taxIdMasked: maskTaxId(taxId), taxIdHash: hashTaxId(taxId),
       phone: "0812345678", email: "export-e2e@example.test", amount: "2500.50", needTaxDeduction,
-      transferDate: new Date(`${DAY}T00:00:00Z`), transferTime: new Date("1970-01-01T09:30:00Z"),
-      slipFilePath: "slips/e2e/none.png", verificationStatus: "WAITING_TREASURY_RD",
+      transferDate: new Date("2026-11-20T00:00:00Z"), transferTime: new Date("1970-01-01T09:30:00Z"),
+      slipFilePath: "slips/e2e/none.png", verificationStatus: status,
     },
   });
   donationIds.push(donation.donationId);
   return donation;
 }
 
+async function signIn(page: Page) {
+  await page.goto("/login");
+  await page.getByLabel("อีเมลผู้ดูแลระบบ").fill(email);
+  await page.getByLabel("รหัสผ่าน", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin$/, { timeout: 20_000 });
+}
+
 test.beforeAll(async () => {
   prisma = createDatabaseClient();
   const suffix = randomBytes(6).toString("hex");
   email = `export-test-${suffix}@example.test`;
-  userId = (await prisma.adminUser.create({ data: { username: `export-test-${suffix}`, email, fullName: "ผู้ทดสอบส่งออก", passwordHash: await hashPassword(password), role: "ADMIN" } })).userId;
+  userId = (await prisma.adminUser.create({ data: { username: `export-test-${suffix}`, email, fullName: "ผู้ทดสอบส่งออก", passwordHash: await hashPassword(password), role: "EMPLOYEE" } })).userId;
   fundId = (await prisma.scholarshipFund.create({ data: { fundCode: `E2E_EXPORT_${suffix.toUpperCase()}`, fundNameTh: "ทุนทดสอบการส่งออก", bankAccountNo: "999-9-99999-9", isActive: false } })).fundId;
 });
 
 test.afterAll(async () => {
   const items = await prisma.edonationExportItem.findMany({ where: { donationId: { in: donationIds } }, select: { batchId: true } });
-  const batchIds = [...new Set(items.map((item) => item.batchId))];
-  await prisma.edonationExportBatch.deleteMany({ where: { batchId: { in: batchIds } } }); // items cascade
+  await prisma.edonationExportBatch.deleteMany({ where: { batchId: { in: [...new Set(items.map((item) => item.batchId))] } } }); // items cascade
   await prisma.donation.deleteMany({ where: { donationId: { in: donationIds } } });
   await prisma.scholarshipFund.delete({ where: { fundId } });
   await prisma.auditLog.deleteMany({ where: { userId } });
@@ -57,54 +64,81 @@ test.afterAll(async () => {
   await prisma.$disconnect();
 });
 
-test("finance export: batch is saved, file has full tax IDs as text, and rows are not exported twice", async ({ page, request }) => {
-  const included = await addDonation("บริษัท ทดสอบส่งออก จำกัด", true, TAX_ID);
-  await addDonation("ผู้ไม่ขอลดหย่อน", false, taxIdWithCheckDigit("310050012345"));
+test("finance export from the donation list: tick one or many, Excel or PDF, exported vs not exported", async ({ page, request }) => {
+  const company = await addDonation("หนึ่ง", TAX_ID);
+  const second = await addDonation("สอง", taxIdWithCheckDigit("110170023070"), "WAITING_TREASURY_RD", false);
+  const third = await addDonation("สาม", taxIdWithCheckDigit("356010029481"));
+  await addDonation("ยังไม่ตรวจสลิป", taxIdWithCheckDigit("310050012345"), "PENDING_SLIP_CHECK");
+  await signIn(page);
 
-  await page.goto("/login");
-  await page.getByLabel("อีเมลผู้ดูแลระบบ").fill(email);
-  await page.getByLabel("รหัสผ่าน", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).click();
-  await expect(page).toHaveURL(/\/admin$/, { timeout: 20_000 });
+  // The separate export page and its menu are gone.
+  const sidebar = page.getByRole("complementary", { name: "เมนูผู้ดูแล" });
+  await expect(sidebar.getByRole("link", { name: /ส่งออก Excel/ })).toHaveCount(0);
+  await page.goto(`/admin/donations?status=WAITING_TREASURY_RD&q=${encodeURIComponent(TAG)}`);
+  const exportFilter = page.getByRole("navigation", { name: "กรองตามการส่งออก" });
+  await expect(exportFilter.getByRole("link", { name: "ยังไม่ส่งออก (3)" })).toBeVisible();
+  await expect(exportFilter.getByRole("link", { name: "ส่งออกแล้ว (0)" })).toBeVisible();
 
-  await page.getByRole("complementary", { name: "เมนูผู้ดูแล" }).getByRole("link", { name: /^ส่งออก Excel/ }).click();
-  await page.getByLabel("โอนตั้งแต่วันที่").fill(DAY);
-  await page.getByLabel("ถึงวันที่").fill(DAY);
-  await page.getByRole("button", { name: "แสดงรายการ" }).click();
-  await expect(page).toHaveURL(new RegExp(`from=${DAY}`));
-  await expect(page.getByRole("cell", { name: /บริษัท ทดสอบส่งออก จำกัด/ })).toBeVisible();
-  await expect(page.getByText("ผู้ไม่ขอลดหย่อน")).toHaveCount(0);
-  await page.screenshot({ path: "test-results/admin-export.png", fullPage: true });
-
-  const downloadPromise = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ดาวน์โหลด Excel (1 รายการ)" }).click();
-  await confirmModal(page, "ส่งออก");
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/^e-donation-EXP-\d{6}-\d{2,}\.xlsx$/);
-  const file = await download.path();
+  // Tick two donors and export them as Excel.
+  const bar = page.getByRole("region", { name: "ส่งออกให้กองคลัง" });
+  await expect(bar.getByRole("button", { name: "ส่งออก Excel" })).toBeDisabled();
+  await page.getByRole("checkbox", { name: `เลือก บริษัท หนึ่ง ${TAG} ${company.referenceNo}` }).check();
+  await page.getByRole("checkbox", { name: `เลือก บริษัท สอง ${TAG} ${second.referenceNo}` }).check();
+  await expect(bar).toContainText("เลือก 2 รายการ");
+  await page.screenshot({ path: "test-results/admin-export-select.png", fullPage: true });
+  const excelDownload = page.waitForEvent("download");
+  await bar.getByRole("button", { name: "ส่งออก Excel" }).click();
+  await confirmModal(page, "ส่งออก Excel");
+  const excel = await excelDownload;
+  expect(excel.suggestedFilename()).toMatch(/^e-donation-EXP-\d{6}-\d{2,}\.xlsx$/);
 
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(file);
+  await workbook.xlsx.readFile(await excel.path());
   const sheet = workbook.getWorksheet("e-Donation")!;
-  expect(sheet.getRow(4).getCell(2).value).toBe("เลขประจำตัวผู้เสียภาษี 13 หลัก");
-  expect(sheet.getRow(5).getCell(2).value).toBe(TAX_ID); // full, with its leading zero
-  expect(sheet.getRow(5).getCell(5).value).toBe("บริษัท ทดสอบส่งออก จำกัด");
-  expect(sheet.getRow(5).getCell(6).value).toBe(2500.5);
-  expect(sheet.getRow(6).getCell(5).value).toBe("รวม");
+  const header = (sheet.getRow(4).values as ExcelJS.CellValue[]).slice(1);
+  const col = (title: string) => header.indexOf(title) + 1;
+  const rows = [5, 6].map((index) => sheet.getRow(index));
+  const byName = (name: string) => rows.find((row) => String(row.getCell(col("ชื่อ–นามสกุล / ชื่อนิติบุคคล")).value).startsWith(name))!;
+  expect(byName("หนึ่ง").getCell(col("เลขประจำตัวผู้เสียภาษี 13 หลัก")).value).toBe(TAX_ID); // full, with its leading zero
+  expect(byName("สอง").getCell(col("ประสงค์ลดหย่อนภาษี")).value).toBe("ไม่ต้องการ");
+  expect(sheet.getRow(7).getCell(col("จำนวนเงินบริจาค (บาท)")).value).toBe(5001);
 
-  const saved = await prisma.donation.findUniqueOrThrow({ where: { donationId: included.donationId }, include: { exportItems: { include: { batch: true } } } });
-  expect(saved.edonationExportStatus).toBe("EXPORTED");
-  expect(saved.exportItems).toHaveLength(1);
-  expect(saved.exportItems[0].batch.totalRecords).toBe(1);
-  expect(saved.exportItems[0].batch.exportedBy).toBe(userId);
-  const actions = (await prisma.auditLog.findMany({ where: { userId, action: { contains: "EXCEL" } } })).map((log) => log.action).sort();
-  expect(actions).toEqual(["DOWNLOAD_EXCEL_EDONATION", "EXPORT_EXCEL_EDONATION"]);
+  // The table now tells exported and not-exported rows apart, and filters by it.
+  await expect(exportFilter.getByRole("link", { name: "ส่งออกแล้ว (2)" })).toBeVisible();
+  const batch = (await prisma.edonationExportItem.findFirstOrThrow({ where: { donationId: company.donationId }, include: { batch: true } })).batch;
+  await expect(page.getByRole("row", { name: new RegExp(company.referenceNo) })).toContainText(`ส่งออกแล้ว${batch.batchNo}`);
+  await exportFilter.getByRole("link", { name: "ยังไม่ส่งออก (1)" }).click();
+  await expect(page).toHaveURL(/export=pending/);
+  await expect(page.getByRole("row", { name: new RegExp(third.referenceNo) })).toContainText("ยังไม่ส่งออก");
+  await expect(page.getByRole("row", { name: new RegExp(company.referenceNo) })).toHaveCount(0);
 
-  // Already exported: the default view no longer offers it, and the history lists the batch.
-  await page.reload();
-  await expect(page.getByRole("button", { name: "ดาวน์โหลด Excel (0 รายการ)" })).toBeDisabled();
-  await expect(page.getByRole("link", { name: `ดาวน์โหลดชุด ${saved.exportItems[0].batch.batchNo} อีกครั้ง` })).toBeVisible();
+  // One donor as PDF, using "select the not-exported ones".
+  await bar.getByRole("button", { name: "เลือกที่ยังไม่ส่งออก (1)" }).click();
+  const pdfDownload = page.waitForEvent("download");
+  await bar.getByRole("button", { name: "ส่งออก PDF" }).click();
+  await confirmModal(page, "ส่งออก PDF");
+  const pdf = await pdfDownload;
+  expect(pdf.suggestedFilename()).toMatch(/^e-donation-EXP-\d{6}-\d{2,}\.pdf$/);
+  const pdfBytes = await readFile(await pdf.path());
+  expect(pdfBytes.subarray(0, 4).toString()).toBe("%PDF");
+  await writeFile("test-results/export-e2e.pdf", pdfBytes);
+  await expect(page.getByText("ไม่มีรายการที่ยังไม่ส่งออก")).toBeVisible();
+  const statuses = await prisma.donation.findMany({ where: { donationId: { in: donationIds } }, select: { verificationStatus: true, edonationExportStatus: true } });
+  expect(statuses.filter((row) => row.edonationExportStatus === "EXPORTED")).toHaveLength(3);
+  expect(statuses.find((row) => row.verificationStatus === "PENDING_SLIP_CHECK")!.edonationExportStatus).toBe("PENDING");
+  const actions = (await prisma.auditLog.findMany({ where: { userId, action: { contains: "EDONATION" } } })).map((log) => log.action).sort();
+  expect(actions).toEqual(["DOWNLOAD_EXCEL_EDONATION", "DOWNLOAD_PDF_EDONATION", "EXPORT_EXCEL_EDONATION", "EXPORT_EXCEL_EDONATION"]);
 
-  // The file holds full tax IDs, so it needs an admin session.
-  expect((await request.get(`/admin/exports/${saved.exportItems[0].batchId}/download`)).status()).toBe(401);
+  // Leaving and coming back must not download anything again.
+  let extraDownloads = 0;
+  page.on("download", () => { extraDownloads += 1; });
+  await sidebar.getByRole("link", { name: "ภาพรวม" }).click();
+  await expect(page).toHaveURL(/\/admin$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/export=pending/);
+  await page.waitForTimeout(2_000);
+  expect(extraDownloads).toBe(0);
+
+  // Files hold full tax IDs: staff session required.
+  expect((await request.get(`/admin/exports/${batch.batchId}/download?format=pdf`)).status()).toBe(401);
 });

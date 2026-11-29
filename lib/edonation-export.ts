@@ -4,44 +4,67 @@ import type { Prisma } from "@/generated/prisma/client";
 import { decryptTaxId } from "./donor-crypto";
 import { prisma } from "./prisma";
 
-// Exports for the finance officer, who keys donor name + 13-digit tax ID into the Revenue
-// Department's e-Donation system. Only donors who asked for a tax deduction are included.
+// Files for the finance office (กองคลัง), exported from the donation list after the payment is
+// confirmed: one donor or several ticked rows. The finance office keys name + 13-digit tax ID into
+// the Revenue Department's e-Donation system. Each export is saved as a batch, so the list can show
+// which donations were already sent and the same file can be downloaded again.
 
-export type ExportFilters = {
-  from: string | null; // transfer date, YYYY-MM-DD
-  to: string | null;
-  includeCompleted: boolean; // also include donations already confirmed to the RD
-  includeExported: boolean; // also include donations already in an earlier batch
-};
+export const MAX_EXPORT = 1000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const isDate = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+/** Statuses that can be exported: the payment has been confirmed. */
+export const EXPORTABLE_STATUSES = ["WAITING_TREASURY_RD", "COMPLETED_RD"] as const;
 
-/** Reads filters from search params or form data; defaults to "approved, not yet exported". */
-export function parseExportFilters(get: (name: string) => unknown): ExportFilters {
-  const from = get("from");
-  const to = get("to");
-  return {
-    from: isDate(from) ? from : null,
-    to: isDate(to) ? to : null,
-    includeCompleted: get("includeCompleted") === "on" || get("includeCompleted") === "1",
-    includeExported: get("includeExported") === "on" || get("includeExported") === "1",
-  };
+/** Distinct valid donation IDs from repeated `donationId` form fields. */
+export function parseDonationIds(values: unknown[]) {
+  return [...new Set(values.filter((id): id is string => typeof id === "string" && UUID.test(id)))].slice(0, MAX_EXPORT);
 }
 
-export function exportWhere(filters: ExportFilters): Prisma.DonationWhereInput {
-  return {
-    needTaxDeduction: true,
-    verificationStatus: { in: filters.includeCompleted ? ["WAITING_TREASURY_RD", "COMPLETED_RD"] : ["WAITING_TREASURY_RD"] },
-    ...(filters.includeExported ? {} : { edonationExportStatus: "PENDING" }),
-    ...(filters.from || filters.to
-      ? { transferDate: { ...(filters.from && { gte: new Date(`${filters.from}T00:00:00Z`) }), ...(filters.to && { lte: new Date(`${filters.to}T00:00:00Z`) }) } }
-      : {}),
-  };
+export function exportableWhere(donationIds: string[]): Prisma.DonationWhereInput {
+  return { donationId: { in: donationIds }, verificationStatus: { in: [...EXPORTABLE_STATUSES] } };
 }
 
 export const EXPORT_ORDER: Prisma.DonationOrderByWithRelationInput[] = [{ transferDate: "asc" }, { transferTime: "asc" }, { referenceNo: "asc" }];
 
-const COLUMNS: { header: string; key: string; width: number; numFmt?: string }[] = [
+export const STATUS_TEXT: Record<string, string> = { WAITING_TREASURY_RD: "รอยืนยันกองคลัง", COMPLETED_RD: "ส่งสรรพากรแล้ว" };
+
+/** A saved batch with its donations in transfer order and tax IDs decrypted. Callers must audit the download. */
+export async function loadExportBatch(batchId: number) {
+  const batch = await prisma.edonationExportBatch.findUnique({
+    where: { batchId },
+    include: {
+      exporter: { select: { fullName: true } },
+      items: { include: { donation: { include: { fund: { select: { fundNameTh: true } }, certificate: { select: { documentNo: true } } } } } },
+    },
+  });
+  if (!batch) return null;
+  const donations = batch.items.map((item) => item.donation).sort((a, b) =>
+    a.transferDate.getTime() - b.transferDate.getTime() || a.transferTime.getTime() - b.transferTime.getTime() || a.referenceNo.localeCompare(b.referenceNo));
+  const rows = donations.map((donation, index) => ({
+    no: index + 1,
+    taxId: decryptTaxId(donation.taxIdEncrypted),
+    donorType: donation.donorType === "CORPORATE" ? "นิติบุคคล" : "บุคคลธรรมดา",
+    prefix: donation.donorPrefix,
+    name: donation.donorName,
+    amount: Number(donation.amount.toString()),
+    transferDate: donation.transferDate,
+    transferTime: donation.transferTime.toISOString().slice(11, 16),
+    documentNo: donation.certificate?.documentNo ?? "",
+    referenceNo: donation.referenceNo,
+    fund: donation.fund.fundNameTh,
+    student: donation.studentRecipientName ?? "",
+    phone: donation.phone,
+    email: donation.email ?? "",
+    taxDeduction: donation.needTaxDeduction ? "ต้องการ" : "ไม่ต้องการ",
+    dueDate: donation.edonationSlaDueDate,
+    status: STATUS_TEXT[donation.verificationStatus] ?? donation.verificationStatus,
+  }));
+  return { batch, rows };
+}
+
+export type ExportBatch = NonNullable<Awaited<ReturnType<typeof loadExportBatch>>>;
+
+const COLUMNS: { header: string; key: keyof ExportBatch["rows"][number]; width: number; numFmt?: string }[] = [
   { header: "ลำดับ", key: "no", width: 7 },
   { header: "เลขประจำตัวผู้เสียภาษี 13 หลัก", key: "taxId", width: 20 },
   { header: "ประเภทผู้บริจาค", key: "donorType", width: 14 },
@@ -50,6 +73,7 @@ const COLUMNS: { header: string; key: string; width: number; numFmt?: string }[]
   { header: "จำนวนเงินบริจาค (บาท)", key: "amount", width: 18, numFmt: "#,##0.00" },
   { header: "วันที่โอน", key: "transferDate", width: 13, numFmt: "dd/mm/yyyy" },
   { header: "เวลาที่โอน", key: "transferTime", width: 10 },
+  { header: "ประสงค์ลดหย่อนภาษี", key: "taxDeduction", width: 14 },
   { header: "เลขที่ใบอนุโมทนาบัตร", key: "documentNo", width: 18 },
   { header: "เลขอ้างอิงรายการ", key: "referenceNo", width: 22 },
   { header: "วัตถุประสงค์การบริจาค", key: "fund", width: 40 },
@@ -60,30 +84,14 @@ const COLUMNS: { header: string; key: string; width: number; numFmt?: string }[]
   { header: "สถานะ", key: "status", width: 18 },
 ];
 
-const STATUS_TEXT: Record<string, string> = { WAITING_TREASURY_RD: "รอคีย์ e-Donation", COMPLETED_RD: "ส่งสรรพากรแล้ว" };
-
-/** Builds the .xlsx for a saved batch. Tax IDs are decrypted here only; callers must audit the download. */
-export async function buildExportWorkbook(batchId: number) {
-  const batch = await prisma.edonationExportBatch.findUnique({
-    where: { batchId },
-    include: {
-      exporter: { select: { fullName: true } },
-      items: {
-        include: { donation: { include: { fund: { select: { fundNameTh: true } }, certificate: { select: { documentNo: true } } } } },
-      },
-    },
-  });
-  if (!batch) return null;
-  const donations = batch.items.map((item) => item.donation).sort((a, b) =>
-    a.transferDate.getTime() - b.transferDate.getTime() || a.transferTime.getTime() - b.transferTime.getTime() || a.referenceNo.localeCompare(b.referenceNo));
-
+export async function buildExportWorkbook({ batch, rows }: ExportBatch) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "MED UP e-Donation";
   workbook.created = batch.exportedAt;
   const sheet = workbook.addWorksheet("e-Donation", { views: [{ state: "frozen", ySplit: 4 }] });
 
   sheet.mergeCells(1, 1, 1, COLUMNS.length);
-  sheet.getCell(1, 1).value = `ข้อมูลผู้บริจาคสำหรับระบบ e-Donation — ชุด ${batch.batchNo}`;
+  sheet.getCell(1, 1).value = `ข้อมูลผู้บริจาคสำหรับกองคลัง / ระบบ e-Donation — ชุด ${batch.batchNo}`;
   sheet.getCell(1, 1).font = { bold: true, size: 14 };
   sheet.mergeCells(2, 1, 2, COLUMNS.length);
   sheet.getCell(2, 1).value = `คณะแพทยศาสตร์ มหาวิทยาลัยพะเยา · ส่งออกโดย ${batch.exporter.fullName} · ${batch.exportedAt.toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })} · ${batch.totalRecords} รายการ`;
@@ -100,42 +108,24 @@ export async function buildExportWorkbook(batchId: number) {
   });
   headerRow.height = 30;
 
-  donations.forEach((donation, index) => {
-    const values: Record<string, ExcelJS.CellValue> = {
-      no: index + 1,
-      taxId: decryptTaxId(donation.taxIdEncrypted),
-      donorType: donation.donorType === "CORPORATE" ? "นิติบุคคล" : "บุคคลธรรมดา",
-      prefix: donation.donorPrefix,
-      name: donation.donorName,
-      amount: Number(donation.amount.toString()),
-      transferDate: donation.transferDate,
-      transferTime: donation.transferTime.toISOString().slice(11, 16),
-      documentNo: donation.certificate?.documentNo ?? "",
-      referenceNo: donation.referenceNo,
-      fund: donation.fund.fundNameTh,
-      student: donation.studentRecipientName ?? "",
-      phone: donation.phone,
-      email: donation.email,
-      dueDate: donation.edonationSlaDueDate,
-      status: STATUS_TEXT[donation.verificationStatus] ?? donation.verificationStatus,
-    };
+  rows.forEach((values, index) => {
     const row = sheet.getRow(5 + index);
     COLUMNS.forEach((column, columnIndex) => {
       const cell = row.getCell(columnIndex + 1);
-      cell.value = values[column.key] ?? null;
+      cell.value = (values[column.key] ?? null) as ExcelJS.CellValue;
       if (column.numFmt) cell.numFmt = column.numFmt;
       // Keep IDs and phone numbers as text so Excel does not drop leading zeros or use scientific notation.
       if (column.key === "taxId" || column.key === "phone") cell.numFmt = "@";
     });
   });
 
-  const totalRow = sheet.getRow(5 + donations.length);
-  totalRow.getCell(5).value = "รวม";
-  totalRow.getCell(6).value = Number(batch.totalAmount.toString());
-  totalRow.getCell(6).numFmt = "#,##0.00";
+  const amountColumn = COLUMNS.findIndex((column) => column.key === "amount") + 1;
+  const totalRow = sheet.getRow(5 + rows.length);
+  totalRow.getCell(amountColumn - 1).value = "รวม";
+  totalRow.getCell(amountColumn).value = Number(batch.totalAmount.toString());
+  totalRow.getCell(amountColumn).numFmt = "#,##0.00";
   totalRow.font = { bold: true };
-  sheet.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + donations.length, column: COLUMNS.length } };
+  sheet.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + rows.length, column: COLUMNS.length } };
 
-  const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
-  return { buffer, fileName: `e-donation-${batch.batchNo}.xlsx`, batch };
+  return { buffer: Buffer.from(await workbook.xlsx.writeBuffer()), fileName: `e-donation-${batch.batchNo}.xlsx` };
 }

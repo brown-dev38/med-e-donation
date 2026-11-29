@@ -50,7 +50,8 @@ export type ValidDonation = {
   donorName: string;
   taxId: string;
   phone: string;
-  email: string;
+  /** null when the donor has no email; staff then hand over the certificate PDF. */
+  email: string | null;
   transferDate: string;
   transferTime: string;
   needTaxDeduction: boolean;
@@ -152,7 +153,8 @@ export function validateDonation(fields: DonationFields, funds: FundRule[], now 
   if (!/^0\d{8,9}$/.test(phone)) errors.phone = "กรุณากรอกเบอร์โทรศัพท์ 9–10 หลัก เช่น 0812345678";
 
   const email = fields.email.trim().toLowerCase();
-  if (email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = "กรุณากรอกอีเมลให้ถูกต้อง";
+  // Optional: donors without email collect the certificate PDF from staff.
+  if (email && (email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) errors.email = "กรุณากรอกอีเมลให้ถูกต้อง หรือเว้นว่างไว้หากไม่มีอีเมล";
 
   const today = bangkokNow(now);
   if (!isRealDate(fields.transferDate)) errors.transferDate = "กรุณาระบุวันที่โอนเงิน";
@@ -179,7 +181,7 @@ export function validateDonation(fields: DonationFields, funds: FundRule[], now 
       donorName,
       taxId,
       phone,
-      email,
+      email: email || null,
       transferDate: fields.transferDate,
       transferTime: fields.transferTime,
       needTaxDeduction: fields.needTaxDeduction,

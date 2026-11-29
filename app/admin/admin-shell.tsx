@@ -28,13 +28,12 @@ export const formatTransfer = (date: Date, time: Date) =>
 /** Dashboard frame (sidebar, top bar, footer) for every admin page. Checks the session first. */
 export default async function AdminShell({ children }: { children: ReactNode }) {
   const admin = await requireStaff();
-  const [pending, waiting, toExport] = await Promise.all([
+  const [pending, waiting] = await Promise.all([
     prisma.donation.count({ where: { verificationStatus: "PENDING_SLIP_CHECK" } }),
     prisma.donation.count({ where: { verificationStatus: "WAITING_TREASURY_RD" } }),
-    prisma.donation.count({ where: { verificationStatus: "WAITING_TREASURY_RD", needTaxDeduction: true, edonationExportStatus: "PENDING" } }),
   ]);
   return (
-    <AdminFrame admin={{ fullName: admin.fullName, email: admin.email, role: admin.role }} counts={{ pending, waiting, toExport }}>
+    <AdminFrame admin={{ fullName: admin.fullName, email: admin.email, role: admin.role }} counts={{ pending, waiting }}>
       {children}
     </AdminFrame>
   );

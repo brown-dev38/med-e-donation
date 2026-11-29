@@ -64,7 +64,7 @@ function ConfirmSummary({ fields, fund, amount, slipName }: { fields: DonationFi
     ...(fund.requiresStudentName && fields.studentRecipientName.trim() ? [["นิสิตผู้รับทุน", fields.studentRecipientName.trim()] as [string, string]] : []),
     ["จำนวนเงิน", `${formatBaht(amount)} บาท`],
     ["ผู้บริจาค", `${fields.donorPrefix.trim()} ${fields.donorName.trim()}`.trim()],
-    ["อีเมลรับใบอนุโมทนาบัตร", fields.email.trim()],
+    ["อีเมลรับใบอนุโมทนาบัตร", fields.email.trim() || "ไม่ระบุ (ติดต่อรับจากเจ้าหน้าที่)"],
     ["วันเวลาที่โอน", `${fields.transferDate} ${fields.transferTime} น.`],
     ["สลิป", slipName],
     ["ลดหย่อนภาษี e-Donation", fields.needTaxDeduction ? "ต้องการ" : "ไม่ต้องการ"],
@@ -202,7 +202,7 @@ function DonateFormInner({ funds: fundOptions, students, initialFund, onReset }:
         <div className="donate-success-icon" aria-hidden="true">✓</div>
         <p className="donate-eyebrow"><span /> THANK YOU</p>
         <h2 id="success-title">ได้รับข้อมูลการบริจาคเรียบร้อยแล้ว</h2>
-        <p>ขออนุโมทนาในกุศลเจตนาของท่าน เจ้าหน้าที่จะตรวจสอบสลิปและส่งใบอนุโมทนาบัตร (PDF) ไปที่ <strong>{state.email}</strong></p>
+        <p>ขออนุโมทนาในกุศลเจตนาของท่าน เจ้าหน้าที่จะตรวจสอบสลิปและ{state.email ? <>ส่งใบอนุโมทนาบัตร (PDF) ไปที่ <strong>{state.email}</strong></> : "ออกใบอนุโมทนาบัตรให้ท่าน เนื่องจากไม่ได้ระบุอีเมล กรุณาติดต่อรับจากเจ้าหน้าที่พร้อมแจ้งเลขอ้างอิง"}</p>
         <dl className="donate-success-details">
           <div><dt>เลขอ้างอิงรายการ</dt><dd className="donate-reference">{state.referenceNo}</dd></div>
           <div><dt>วัตถุประสงค์</dt><dd>{state.fundName}</dd></div>
@@ -214,6 +214,7 @@ function DonateFormInner({ funds: fundOptions, students, initialFund, onReset }:
           <p>ข้อมูลลดหย่อนภาษีจะถูกนำส่งระบบ e-Donation ของกรมสรรพากรภายใน 2 สัปดาห์หลังตรวจสอบยอดโอน หากพ้นกำหนดแล้วยังไม่พบข้อมูล กรุณาติดต่อเจ้าหน้าที่พร้อมแจ้งเลขอ้างอิงนี้</p>
         </div>
         <div className="donate-success-actions">
+          <a className="donate-button" href={`/donate/receipt?t=${encodeURIComponent(state.receiptToken)}`} download>บันทึกหลักฐานเป็น PDF</a>
           <button type="button" className="donate-button donate-button-ghost" onClick={onReset}>บริจาคเพิ่มอีกรายการ</button>
         </div>
       </section>
@@ -337,7 +338,7 @@ function DonateFormInner({ funds: fundOptions, students, initialFund, onReset }:
               <input id="phone" data-field="phone" type="tel" inputMode="tel" value={fields.phone} onChange={(e) => update("phone", e.target.value)} maxLength={20} autoComplete="tel" placeholder="0812345678" aria-invalid={!!errors.phone} aria-describedby={describedBy("phone")} />
             </Field>
           </div>
-          <Field id="email" label="อีเมลสำหรับรับใบอนุโมทนาบัตร (PDF)" required error={errors.email} hint="กรุณาตรวจสอบให้ถูกต้อง ใบอนุโมทนาบัตรจะส่งไปที่อีเมลนี้">
+          <Field id="email" label="อีเมลสำหรับรับใบอนุโมทนาบัตร (PDF)" error={errors.email} hint="ไม่บังคับ — ถ้าไม่มีอีเมล เว้นว่างได้ แล้วติดต่อรับใบอนุโมทนาบัตรจากเจ้าหน้าที่">
             <input id="email" data-field="email" type="email" value={fields.email} onChange={(e) => update("email", e.target.value)} maxLength={255} autoComplete="email" aria-invalid={!!errors.email} aria-describedby={describedBy("email", true)} />
           </Field>
           <div className="donate-grid">

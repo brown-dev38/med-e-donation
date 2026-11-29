@@ -3,13 +3,16 @@ import { Suspense } from "react";
 import { requireStaff } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ROLE_LABELS } from "@/lib/roles";
-import { formatBaht } from "./admin-shell";
+import { formatBaht, StatusBadge } from "./admin-shell";
+import { reviewItemSelect, toReviewItem } from "./donations/review-item";
+import { ReviewButton, ReviewProvider } from "./donations/review-modal";
+import { STEP_PAYMENT } from "./donations/steps";
 
 export const instant = false;
 
 async function AdminDashboard() {
   const admin = await requireStaff();
-  const [donations, pending, waiting, completed, funds, raised, overdue] = await Promise.all([
+  const [donations, pending, waiting, completed, funds, raised, overdue, latest] = await Promise.all([
     prisma.donation.count(),
     prisma.donation.count({ where: { verificationStatus: "PENDING_SLIP_CHECK" } }),
     prisma.donation.count({ where: { verificationStatus: "WAITING_TREASURY_RD" } }),
@@ -17,6 +20,7 @@ async function AdminDashboard() {
     prisma.scholarshipFund.count({ where: { isActive: true } }),
     prisma.donation.aggregate({ where: { verificationStatus: { in: ["WAITING_TREASURY_RD", "COMPLETED_RD"] } }, _sum: { amount: true } }),
     prisma.donation.count({ where: { verificationStatus: { in: ["PENDING_SLIP_CHECK", "WAITING_TREASURY_RD"] }, edonationSlaDueDate: { lt: new Date() } } }),
+    prisma.donation.findMany({ orderBy: { createdAt: "desc" }, take: 10, select: reviewItemSelect }),
   ]);
   const stats = [
     { label: "รอตรวจสลิป", value: pending, unit: "รายการ", href: "/admin/donations", tone: "warn" },
@@ -26,6 +30,7 @@ async function AdminDashboard() {
   ];
 
   return (
+    <ReviewProvider>
     <main className="admin-main">
       <div className="admin-welcome">
         <div><p className="admin-eyebrow">ADMIN DASHBOARD</p><h1>สวัสดี, {admin.fullName}</h1><p>ภาพรวมกองทุนและรายการบริจาคทุนการศึกษา</p></div>
@@ -44,7 +49,7 @@ async function AdminDashboard() {
         <section className="admin-panel">
           <div className="admin-panel-head"><h2>ยอดบริจาคที่ตรวจสอบแล้ว</h2></div>
           <p className="admin-big-number">{formatBaht(raised._sum.amount ?? 0)} <span>บาท</span></p>
-          <p className="admin-hint">รวมรายการที่ผ่านอนุมัติครั้งที่ 1 ขึ้นไป · กองทุนที่เปิดรับบริจาค {funds.toLocaleString("th-TH")} กองทุน{funds === 0 && <> — <Link href="/admin/settings" className="admin-inline-link">ตั้งค่ากองทุน</Link></>}</p>
+          <p className="admin-hint">รวมรายการที่ยืนยันรับเงินแล้ว · กองทุนที่เปิดรับบริจาค {funds.toLocaleString("th-TH")} กองทุน{funds === 0 && <> — <Link href="/admin/settings" className="admin-inline-link">ตั้งค่ากองทุน</Link></>}</p>
         </section>
         <section className={`admin-panel ${overdue > 0 ? "admin-panel-alert" : ""}`}>
           <div className="admin-panel-head"><h2>กรอบเวลา e-Donation 2 สัปดาห์</h2></div>
@@ -55,15 +60,42 @@ async function AdminDashboard() {
       {pending > 0 && (
         <section className="admin-account admin-pending-callout">
           <div className="admin-account-icon" aria-hidden="true">!</div>
-          <div><h2>มีสลิปรอตรวจสอบ {pending.toLocaleString("th-TH")} รายการ</h2><p>ตรวจชื่อ สลิป และเลขผู้เสียภาษีให้ตรงกับ Book Bank แล้วกดอนุมัติครั้งที่ 1</p></div>
+          <div><h2>มีสลิปรอตรวจสอบ {pending.toLocaleString("th-TH")} รายการ</h2><p>ตรวจชื่อ สลิป และเลขผู้เสียภาษีให้ตรงกับ Book Bank แล้วกด{STEP_PAYMENT}</p></div>
           <Link href="/admin/donations" className="admin-button">ไปตรวจสอบ →</Link>
         </section>
       )}
+      <section className="admin-panel" aria-labelledby="latest-title">
+        <div className="admin-panel-head"><h2 id="latest-title">รายการบริจาคล่าสุด</h2><Link href="/admin/donations?status=ALL" className="admin-inline-link">ดูทั้งหมด →</Link></div>
+        {latest.length === 0 ? <p className="admin-hint">ยังไม่มีรายการบริจาค</p> : (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead><tr><th scope="col">เลขอ้างอิง</th><th scope="col">ผู้บริจาค</th><th scope="col">วัตถุประสงค์</th><th scope="col" className="admin-num">จำนวนเงิน (บาท)</th><th scope="col">สถานะ</th><th scope="col">ดำเนินการ</th></tr></thead>
+              <tbody>
+                {latest.map((row) => {
+                  const item = toReviewItem(row);
+                  const actionable = row.verificationStatus === "PENDING_SLIP_CHECK" || row.verificationStatus === "WAITING_TREASURY_RD";
+                  return (
+                    <tr key={row.donationId}>
+                      <td><strong className="admin-ref">{row.referenceNo}</strong><small>ส่งเมื่อ {item.createdAt}</small></td>
+                      <td>{item.donorName}</td>
+                      <td>{item.fundName}</td>
+                      <td className="admin-num"><strong>{item.amount}</strong></td>
+                      <td><StatusBadge status={row.verificationStatus} /></td>
+                      <td className="admin-row-actions">{actionable ? <ReviewButton item={item} /> : <Link className="admin-inline-link" href={`/admin/donations/${row.donationId}`}>รายละเอียด</Link>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
       <section className="admin-account">
         <div className="admin-account-icon" aria-hidden="true">✓</div>
         <div><h2>เข้าสู่ระบบสำเร็จ</h2><p>บัญชี {admin.email}</p><p>สิทธิ์{ROLE_LABELS[admin.role]} · การเชื่อมต่อฐานข้อมูลพร้อมใช้งาน</p></div>
       </section>
     </main>
+    </ReviewProvider>
   );
 }
 

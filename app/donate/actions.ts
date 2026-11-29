@@ -3,13 +3,13 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { bangkokNow, SLIP_MAX_BYTES, validateDonation, validateSlipFile, type DonationFields, type FieldErrors } from "@/lib/donation-form";
-import { encryptTaxId, hashTaxId, maskTaxId } from "@/lib/donor-crypto";
+import { encryptTaxId, hashTaxId, maskTaxId, signReceiptToken } from "@/lib/donor-crypto";
 import { deleteSlip, detectSlipType, hashSlip, saveSlip } from "@/lib/slip-storage";
 
 export type DonationState =
   | null
   | { status: "error"; message: string; fieldErrors?: FieldErrors }
-  | { status: "success"; referenceNo: string; amount: string; fundName: string; email: string };
+  | { status: "success"; referenceNo: string; amount: string; fundName: string; email: string | null; receiptToken: string };
 
 const text = (formData: FormData, name: keyof DonationFields) => {
   const value = formData.get(name);
@@ -91,7 +91,7 @@ export async function submitDonation(_previous: DonationState, formData: FormDat
     for (let attempt = 0; attempt < 5; attempt++) {
       const referenceNo = await nextReferenceNo(now);
       try {
-        await prisma.$transaction(async (tx) => {
+        const donationId = await prisma.$transaction(async (tx) => {
           const donation = await tx.donation.create({
             data: {
               referenceNo,
@@ -127,8 +127,9 @@ export async function submitDonation(_previous: DonationState, formData: FormDat
               channelSent: "WEB",
             },
           });
+          return donation.donationId;
         });
-        return { status: "success", referenceNo, amount: data.amount, fundName: fund.fundNameTh, email: data.email };
+        return { status: "success", referenceNo, amount: data.amount, fundName: fund.fundNameTh, email: data.email, receiptToken: signReceiptToken(donationId) };
       } catch (error) {
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && attempt < 4) continue;
         throw error;

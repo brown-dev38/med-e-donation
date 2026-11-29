@@ -66,10 +66,13 @@ export async function getCertificatePdf(donationId: string) {
 
 export type EmailResult = { ok: true; delivery: "smtp" | "outbox" } | { ok: false; error: string };
 
-/** Email 1 (after approval 1): the acknowledgement certificate PDF. Records SENT or FAILED. */
+export const NO_EMAIL = "ผู้บริจาคไม่ได้ระบุอีเมล ให้ดาวน์โหลด PDF แล้วส่งให้ผู้บริจาคทางช่องทางอื่น";
+
+/** Email 1 (sent from the pop-up after the payment is confirmed): the certificate PDF. Records SENT or FAILED. */
 export async function sendCertificateEmail(donationId: string): Promise<EmailResult> {
   const donation = await loadDonation(donationId);
   if (!donation.certificate) return { ok: false, error: "ยังไม่ได้ออกใบอนุโมทนาบัตร" };
+  if (!donation.email) return { ok: false, error: NO_EMAIL };
   try {
     const [settings, file] = await Promise.all([getCertificateSettings(), getCertificatePdf(donationId)]);
     const values = templateValues(donation);
@@ -88,9 +91,10 @@ export async function sendCertificateEmail(donationId: string): Promise<EmailRes
   }
 }
 
-/** Email 2 (after approval 2): confirms the donation was keyed into the Revenue Department's e-Donation system. */
+/** Email 2 (sent from the pop-up after the RD submission is confirmed): the donation is in the RD e-Donation system. */
 export async function sendRdConfirmationEmail(donationId: string): Promise<EmailResult> {
   const donation = await loadDonation(donationId);
+  if (!donation.email) return { ok: false, error: NO_EMAIL };
   try {
     const settings = await getCertificateSettings();
     const values = templateValues(donation);
@@ -101,4 +105,28 @@ export async function sendRdConfirmationEmail(donationId: string): Promise<Email
     console.error("e-Donation confirmation email failed", error instanceof Error ? error.message : "unknown error");
     return { ok: false, error: "ส่งอีเมลไม่สำเร็จ" };
   }
+}
+
+export type EmailDraft = { to: string; subject: string; body: string; attachmentName: string | null };
+
+/**
+ * The same email as the SMTP send, for staff to open in their own mail program (mailto:).
+ * mailto: cannot carry attachments, so the certificate PDF is downloaded separately and attached by hand.
+ */
+export async function emailDraft(donationId: string, kind: "certificate" | "rd"): Promise<EmailDraft | { error: string }> {
+  const donation = await loadDonation(donationId);
+  if (!donation.email) return { error: NO_EMAIL };
+  if (!donation.certificate) return { error: "ยังไม่ได้ออกใบอนุโมทนาบัตร" };
+  const settings = await getCertificateSettings();
+  const values = templateValues(donation);
+  return kind === "certificate"
+    ? { to: donation.email, subject: fillTemplate(settings.certificateEmailSubject, values), body: fillTemplate(settings.certificateEmailBody, values), attachmentName: pdfFileName(donation.certificate.documentNo) }
+    : { to: donation.email, subject: fillTemplate(settings.rdEmailSubject, values), body: fillTemplate(settings.rdEmailBody, values), attachmentName: null };
+}
+
+/** Records an email that staff sent from their own mail program. */
+export async function markEmailSentManually(donationId: string, kind: "certificate" | "rd") {
+  const now = new Date();
+  if (kind === "certificate") await prisma.acknowledgementCertificate.update({ where: { donationId }, data: { emailSentStatus: "SENT", emailSentAt: now } });
+  else await prisma.donation.update({ where: { donationId }, data: { rdConfirmEmailSentAt: now } });
 }

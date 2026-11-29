@@ -54,31 +54,31 @@ async function DonateContent({ searchParams }: { searchParams: PageProps<"/">["s
 
 export default function DonatePage(props: PageProps<"/">) {
   return (
-    // Confirm modal and toasts for the form; toasts sit just below the 76px sticky header.
-    <UiProvider toastTop={88}>
-      <div className="donate-page">
-        <header className="donate-header">
-          <div className="donate-container donate-header-inner">
-            <Link href="/" className="donate-brand">
-              <Image src="/images/LogoMed2.png" alt="ตราคณะแพทยศาสตร์ มหาวิทยาลัยพะเยา" width={40} height={44} />
-              <span><strong>MED UP <span>e-Donation</span></strong><small>คณะแพทยศาสตร์ มหาวิทยาลัยพะเยา</small></span>
-            </Link>
-          </div>
-        </header>
-        <main className="donate-container donate-main">
-          <div className="donate-intro">
-            <p className="donate-eyebrow"><span /> DONATION FORM</p>
-            <h1>แบบฟอร์มบริจาคทุนการศึกษา</h1>
-            <p>ไม่ต้องสมัครสมาชิก กรอกข้อมูลให้ครบในหน้าเดียว แล้วแนบสลิปโอนเงินเพื่อให้เจ้าหน้าที่ตรวจสอบ</p>
-          </div>
-          <Suspense fallback={<p className="donate-loading" role="status">กำลังโหลดแบบฟอร์ม…</p>}>
+    <div className="donate-page">
+      <header className="donate-header">
+        <div className="donate-container donate-header-inner">
+          <Link href="/" className="donate-brand">
+            <Image src="/images/LogoMed2.png" alt="ตราคณะแพทยศาสตร์ มหาวิทยาลัยพะเยา" width={40} height={44} />
+            <span><strong>MED UP <span>e-Donation</span></strong><small>คณะแพทยศาสตร์ มหาวิทยาลัยพะเยา</small></span>
+          </Link>
+        </div>
+      </header>
+      <main className="donate-container donate-main">
+        <div className="donate-intro">
+          <p className="donate-eyebrow"><span /> DONATION FORM</p>
+          <h1>แบบฟอร์มบริจาคทุนการศึกษา</h1>
+          <p>ไม่ต้องสมัครสมาชิก กรอกข้อมูลให้ครบในหน้าเดียว แล้วแนบสลิปโอนเงินเพื่อให้เจ้าหน้าที่ตรวจสอบ</p>
+        </div>
+        <Suspense fallback={<p className="donate-loading" role="status">กำลังโหลดแบบฟอร์ม…</p>}>
+          {/* Confirm modal and toasts for the form; toasts sit just below the 76px sticky header. */}
+          <UiProvider toastTop={88}>
             <DonateContent searchParams={props.searchParams} />
-          </Suspense>
-        </main>
-        <footer className="donate-footer">
-          <div className="donate-container">© 2026 คณะแพทยศาสตร์ มหาวิทยาลัยพะเยา · สอบถาม <a href="mailto:medfund@up.ac.th">medfund@up.ac.th</a> · <a href="tel:054466666">054-466-666</a></div>
-        </footer>
-      </div>
-    </UiProvider>
+          </UiProvider>
+        </Suspense>
+      </main>
+      <footer className="donate-footer">
+        <div className="donate-container">© 2026 คณะแพทยศาสตร์ มหาวิทยาลัยพะเยา · สอบถาม <a href="mailto:medicine@up.ac.th">medicine@up.ac.th</a> · <a href="tel:054466666">054-466-666</a> ต่อ 7019</div>
+      </footer>
+    </div>
   );
 }

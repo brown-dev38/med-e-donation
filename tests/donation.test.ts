@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
 import { emptyDonationFields, isValidThaiTaxId, normalizeAmount, validateDonation, validateSlipFile, type DonationFields } from "../lib/donation-form";
-import { decryptTaxId, encryptTaxId, hashTaxId, maskTaxId } from "../lib/donor-crypto";
+import { decryptTaxId, encryptTaxId, hashTaxId, maskTaxId, signReceiptToken, verifyReceiptToken } from "../lib/donor-crypto";
 
 process.env.TAX_ID_ENCRYPTION_KEY = randomBytes(32).toString("base64");
 
@@ -57,10 +57,10 @@ test("specific-student funds require the student name", () => {
   assert.ok(result.errors.studentRecipientName);
 });
 
-test("rejects future transfers, unknown funds, mismatched prefixes and missing consent", () => {
+test("rejects future transfers, unknown funds and missing consent (prefixes are free text)", () => {
   const result = validateDonation({ ...valid, fundCode: "CLOSED_FUND", donorType: "CORPORATE", transferTime: "12:30", pdpaConsent: false }, funds, now);
   assert.ok(!result.ok);
-  assert.deepEqual(Object.keys(result.errors).sort(), ["donorPrefix", "fundCode", "pdpaConsent", "transferTime"]);
+  assert.deepEqual(Object.keys(result.errors).sort(), ["fundCode", "pdpaConsent", "transferTime"]);
   const future = validateDonation({ ...valid, transferDate: "2026-11-21" }, funds, now);
   assert.ok(!future.ok && future.errors.transferDate);
 });
@@ -83,4 +83,26 @@ test("tax IDs encrypt with a fresh IV, decrypt, hash stably and mask", () => {
   const [version, iv, tag, ciphertext] = first.split(":");
   const tampered = [version, iv, tag, Buffer.from(Buffer.from(ciphertext, "base64url").map((byte) => byte ^ 1)).toString("base64url")].join(":");
   assert.throws(() => decryptTaxId(tampered));
+});
+
+test("email is optional, but must be valid when given", () => {
+  const without = validateDonation({ ...valid, email: "  " }, funds, now);
+  assert.ok(without.ok);
+  assert.equal(without.data.email, null);
+  const bad = validateDonation({ ...valid, email: "not-an-email" }, funds, now);
+  assert.ok(!bad.ok && bad.errors.email);
+  const given = validateDonation({ ...valid, email: " Donor@Example.TEST " }, funds, now);
+  assert.ok(given.ok);
+  assert.equal(given.data.email, "donor@example.test");
+});
+
+test("receipt tokens are signed, bound to one donation and expire", () => {
+  const id = "0b9c3d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e";
+  const token = signReceiptToken(id, 60_000, 1_000);
+  assert.equal(verifyReceiptToken(token, 2_000), id);
+  assert.equal(verifyReceiptToken(token, 61_001), null); // expired
+  const [, expiry, signature] = token.split(".");
+  assert.equal(verifyReceiptToken(`1b9c3d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e.${expiry}.${signature}`, 2_000), null); // other donation
+  assert.equal(verifyReceiptToken(`${id}.${Number(expiry) + 1}.${signature}`, 2_000), null); // extended expiry
+  assert.equal(verifyReceiptToken("garbage", 2_000), null);
 });

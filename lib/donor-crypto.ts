@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 
 // Protects donor tax IDs at rest (PDPA). Format: v1:<iv>:<auth tag>:<ciphertext>, base64url parts.
 const VERSION = "v1";
@@ -41,4 +41,27 @@ export function hashTaxId(taxId: string) {
 /** 3560100294812 -> 35601xxxx4812 */
 export function maskTaxId(taxId: string) {
   return `${taxId.slice(0, 5)}xxxx${taxId.slice(-4)}`;
+}
+
+const receiptKey = () => Buffer.from(hkdfSync("sha256", readKeys().key, Buffer.alloc(0), "medup-submission-receipt-v1", 32));
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Short-lived link token that lets the donor download the receipt of the donation they just sent.
+ * Reference numbers are sequential and guessable, so the link carries a signature instead.
+ * Format: <donationId>.<expiry ms>.<HMAC-SHA256 base64url>
+ */
+export function signReceiptToken(donationId: string, ttlMs = 24 * 60 * 60 * 1000, now = Date.now()) {
+  const body = `${donationId}.${now + ttlMs}`;
+  return `${body}.${createHmac("sha256", receiptKey()).update(body).digest("base64url")}`;
+}
+
+/** Returns the donation ID when the token is genuine and not expired. */
+export function verifyReceiptToken(token: string, now = Date.now()) {
+  const [donationId, expiry, signature, extra] = token.split(".");
+  if (!donationId || !expiry || !signature || extra !== undefined || !UUID.test(donationId) || !/^\d{1,15}$/.test(expiry)) return null;
+  if (Number(expiry) < now) return null;
+  const expected = createHmac("sha256", receiptKey()).update(`${donationId}.${expiry}`).digest();
+  const given = Buffer.from(signature, "base64url");
+  return given.length === expected.length && timingSafeEqual(given, expected) ? donationId : null;
 }

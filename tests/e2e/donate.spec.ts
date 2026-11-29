@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { createDatabaseClient } from "../../lib/database";
@@ -107,6 +107,16 @@ test("donor submits the form with a slip and receives a reference number", async
   const reference = (await page.locator(".donate-reference").textContent())!;
   expect(reference).toMatch(/^MEDUP-\d{8}-\d{3,}$/);
   await page.screenshot({ path: "test-results/donate-success.png", fullPage: true });
+
+  // The donor can save a PDF record of the submission; the link is signed, so a guessed one fails.
+  const receiptDownload = page.waitForEvent("download");
+  await page.getByRole("link", { name: "บันทึกหลักฐานเป็น PDF" }).click();
+  const receipt = await receiptDownload;
+  expect(receipt.suggestedFilename()).toBe(`${reference}-receipt.pdf`);
+  const receiptBytes = await readFile(await receipt.path());
+  expect(receiptBytes.subarray(0, 4).toString()).toBe("%PDF");
+  await writeFile("test-results/donate-receipt.pdf", receiptBytes);
+  expect((await page.request.get(`/donate/receipt?t=${encodeURIComponent(reference)}`)).status()).toBe(404);
 
   const donation = await prisma.donation.findUniqueOrThrow({ where: { referenceNo: reference }, include: { notifications: true } });
   expect(donation.fundId).toBe(fundId);

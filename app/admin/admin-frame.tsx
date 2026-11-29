@@ -8,8 +8,9 @@ import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
 import { logout } from "@/app/login/actions";
 import type { AdminRole } from "@/generated/prisma/enums";
 import { useConfirm } from "@/app/components/feedback";
+import LiveUpdates from "./live-updates";
 
-type IconName = "dashboard" | "excel" | "slip" | "treasury" | "list" | "fund" | "students" | "certificate" | "site" | "logout" | "users";
+type IconName = "dashboard" | "slip" | "treasury" | "list" | "fund" | "students" | "certificate" | "site" | "logout" | "users";
 
 function Icon({ name }: { name: IconName }) {
   const paths: Record<IconName, ReactNode> = {
@@ -17,7 +18,6 @@ function Icon({ name }: { name: IconName }) {
     slip: <><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z" /><path d="M9 8h6M9 12h6" /></>,
     treasury: <><path d="M3 10 12 4l9 6" /><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18" /></>,
     list: <path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />,
-    excel: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6M8.5 12.5l4 5M12.5 12.5l-4 5" /></>,
     fund: <><rect x="2.5" y="6" width="19" height="13" rx="2" /><path d="M2.5 10h19M6.5 15h4" /></>,
     students: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6" /></>,
     certificate: <><rect x="3" y="4" width="18" height="13" rx="1.5" /><path d="M7 9h10M7 12.5h6M15 17v4l2-1.2 2 1.2v-4" /></>,
@@ -37,7 +37,7 @@ const subscribe = (callback: () => void) => {
   return () => media.removeEventListener("change", callback);
 };
 
-export default function AdminFrame({ admin, counts, children }: { admin: { fullName: string; email: string; role: AdminRole }; counts: { pending: number; waiting: number; toExport: number }; children: ReactNode }) {
+export default function AdminFrame({ admin, counts, children }: { admin: { fullName: string; email: string; role: AdminRole }; counts: { pending: number; waiting: number }; children: ReactNode }) {
   const pathname = usePathname();
   const status = useSearchParams().get("status");
   const isMobile = useSyncExternalStore(subscribe, () => window.matchMedia(MOBILE_QUERY).matches, () => false);
@@ -63,7 +63,6 @@ export default function AdminFrame({ admin, counts, children }: { admin: { fullN
         { href: "/admin", label: "ภาพรวม", icon: "dashboard", match: (path) => path === "/admin" },
         // One menu for the whole review queue; the list page splits it into status tabs.
         { href: "/admin/donations", label: "รายการบริจาค", icon: "list", count: counts.pending + counts.waiting, countLabel: `รอตรวจสลิป ${counts.pending} รายการ รอยืนยันกองคลัง ${counts.waiting} รายการ`, match: (path) => path === "/admin/donations" || path.startsWith("/admin/donations/") },
-        { href: "/admin/exports", label: "ส่งออก Excel e-Donation", icon: "excel", count: counts.toExport, countLabel: `รอส่งออก ${counts.toExport} รายการ`, match: (path) => path === "/admin/exports" },
       ],
     },
     {
@@ -100,6 +99,7 @@ export default function AdminFrame({ admin, counts, children }: { admin: { fullN
 
   return (
     <div className={`admin-app ${rail ? "is-collapsed" : ""} ${drawerOpen ? "is-drawer-open" : ""}`}>
+      <LiveUpdates />
       <a className="admin-skip" href="#admin-content">ข้ามไปยังเนื้อหา</a>
       <aside id="admin-sidebar" className="admin-sidebar" aria-label="เมนูผู้ดูแล" inert={(isMobile && !drawerOpen) || undefined} onMouseOver={showTip} onMouseLeave={() => setTip(null)} onFocus={showTip} onBlur={() => setTip(null)}>
         <Link href="/admin" className="admin-sidebar-brand" onClick={() => setDrawerOpen(false)} data-tip="คณะแพทยศาสตร์ มหาวิทยาลัยพะเยา">

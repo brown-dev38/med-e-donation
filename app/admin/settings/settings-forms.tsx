@@ -76,10 +76,10 @@ export function CertificateSettingsEditor({ settings, fields }: { settings: Cert
       <section className="admin-panel">
         <div className="admin-panel-head"><h2>อีเมลถึงผู้บริจาค</h2></div>
         <p className="admin-hint">ใช้ตัวแปรในวงเล็บปีกกาได้: {Object.entries(fields).map(([key, label]) => <code key={key} title={label}>{`{${key}}`}</code>)}</p>
-        <h3 className="admin-subhead">ฉบับที่ 1 — หลังอนุมัติครั้งที่ 1 (แนบใบอนุโมทนาบัตร PDF)</h3>
+        <h3 className="admin-subhead">ฉบับที่ 1 — ใบอนุโมทนาบัตร (แนบ PDF) ส่งจากหน้าต่างหลังยืนยันรับเงิน</h3>
         {text("certificateEmailSubject", "หัวเรื่องอีเมล")}
         {text("certificateEmailBody", "เนื้อหาอีเมล", 9, 5000)}
-        <h3 className="admin-subhead">ฉบับที่ 2 — หลังอนุมัติครั้งที่ 2 (ส่งข้อมูลสรรพากรแล้ว)</h3>
+        <h3 className="admin-subhead">ฉบับที่ 2 — ข้อความยืนยัน ส่งจากหน้าต่างหลังยืนยันนำส่งสรรพากร</h3>
         {text("rdEmailSubject", "หัวเรื่องอีเมล")}
         {text("rdEmailBody", "เนื้อหาอีเมล", 8, 5000)}
       </section>

@@ -6,10 +6,10 @@ import { Prisma } from "@/generated/prisma/client";
 import { requireStaff } from "@/lib/auth";
 import { fiscalYearBe, formatDocumentNo } from "@/lib/certificate-number";
 import { decryptTaxId } from "@/lib/donor-crypto";
-import { generateCertificatePdf, sendCertificateEmail, sendRdConfirmationEmail, type EmailResult } from "@/lib/donor-notifications";
+import { emailDraft, generateCertificatePdf, markEmailSentManually, NO_EMAIL, sendCertificateEmail, sendRdConfirmationEmail, type EmailDraft, type EmailResult } from "@/lib/donor-notifications";
 import { prisma } from "@/lib/prisma";
 
-export type ReviewState = null | { status: "error"; message: string } | { status: "success"; message: string };
+export type ReviewState = null | { status: "error"; message: string } | { status: "success"; message: string; documentNo?: string };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALREADY_PROCESSED = "รายการนี้ถูกดำเนินการไปแล้ว กรุณาโหลดหน้าใหม่";
@@ -26,13 +26,17 @@ function donationIdFrom(formData: FormData) {
   return typeof id === "string" && UUID.test(id) ? id : null;
 }
 
-/** Approval 1: slip, name and tax ID match the bank book. Issues the certificate number. */
+/**
+ * Step 1 "ยืนยันรับเงิน": slip, name and tax ID match the bank book. Issues the certificate number and
+ * renders the PDF. Nothing is emailed here: the pop-up that follows lets staff email it, download it
+ * (donors without email) or export the row to Excel for the finance office.
+ */
 export async function approveSlip(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
   const admin = await requireStaff();
   const donationId = donationIdFrom(formData);
   if (!donationId) return { status: "error", message: "ไม่พบรายการบริจาค" };
   const checks = ["checkSlip", "checkName", "checkTaxId"].every((name) => formData.get(name) === "on");
-  if (!checks) return { status: "error", message: "กรุณายืนยันการตรวจสอบให้ครบทั้ง 3 ข้อก่อนอนุมัติ" };
+  if (!checks) return { status: "error", message: "กรุณายืนยันการตรวจสอบให้ครบทั้ง 3 ข้อก่อนยืนยันรับเงิน" };
   const ipAddress = await clientIp();
 
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -45,10 +49,12 @@ export async function approveSlip(_previous: ReviewState, formData: FormData): P
         });
         if (updated.count !== 1) throw new AlreadyProcessed();
 
+        // An admin may have moved a confirmed donation back to "รอตรวจสลิป": keep its certificate number.
+        const existing = await tx.acknowledgementCertificate.findUnique({ where: { donationId }, select: { documentNo: true } });
         const fiscalYear = fiscalYearBe(now);
-        const last = await tx.acknowledgementCertificate.findFirst({ where: { fiscalYearBe: fiscalYear }, orderBy: { runningSeq: "desc" }, select: { runningSeq: true } });
+        const last = existing ? null : await tx.acknowledgementCertificate.findFirst({ where: { fiscalYearBe: fiscalYear }, orderBy: { runningSeq: "desc" }, select: { runningSeq: true } });
         const runningSeq = (last?.runningSeq ?? 0) + 1;
-        const certificate = await tx.acknowledgementCertificate.create({
+        const certificate = existing ?? await tx.acknowledgementCertificate.create({
           data: { donationId, fiscalYearBe: fiscalYear, runningSeq, documentNo: formatDocumentNo(fiscalYear, runningSeq), issuedBy: admin.userId, issuedAt: now },
           select: { documentNo: true },
         });
@@ -58,21 +64,19 @@ export async function approveSlip(_previous: ReviewState, formData: FormData): P
         });
         return certificate.documentNo;
       });
-      // The approval is committed; an email problem must not undo it. Staff can resend from the page.
-      const email = await sendCertificateEmail(donationId).catch((): EmailResult => ({ ok: false, error: "ส่งอีเมลไม่สำเร็จ" }));
+      // The confirmation is committed; a PDF problem must not undo it (the download route renders it again).
+      await generateCertificatePdf(donationId).catch((error: unknown) => console.error("Certificate PDF generation failed", error instanceof Error ? error.message : "unknown error"));
       refresh();
-      return email.ok
-        ? { status: "success", message: `อนุมัติแล้ว ออกเลขที่ ${documentNo} และส่งใบอนุโมทนาบัตรทางอีเมลแล้ว${email.delivery === "outbox" ? " (โหมดทดสอบ: บันทึกไว้ใน storage/outbox)" : ""}` }
-        : { status: "error", message: `อนุมัติแล้ว ออกเลขที่ ${documentNo} แต่ส่งอีเมลไม่สำเร็จ กรุณากด “ส่งอีเมลอีกครั้ง”` };
+      return { status: "success", message: `ยืนยันรับเงินแล้ว ออกเลขที่ใบอนุโมทนาบัตร ${documentNo}`, documentNo };
     } catch (error) {
       if (error instanceof AlreadyProcessed) return { status: "error", message: ALREADY_PROCESSED };
-      // Two approvals took the same running number at once; retry with the next number.
+      // Two confirmations took the same running number at once; retry with the next number.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && attempt < 4) continue;
       console.error("Slip approval failed", error instanceof Error ? error.message : "unknown error");
-      return { status: "error", message: "อนุมัติไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
+      return { status: "error", message: "ยืนยันไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
     }
   }
-  return { status: "error", message: "อนุมัติไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
+  return { status: "error", message: "ยืนยันไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
 }
 
 export async function rejectSlip(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
@@ -117,50 +121,40 @@ export async function revealTaxId(donationId: string): Promise<{ taxId: string }
 
 const emailNote = (result: EmailResult) => (result.ok && result.delivery === "outbox" ? " (โหมดทดสอบ: บันทึกไว้ใน storage/outbox)" : "");
 
-/** Approval 2: treasury confirmed and the donation was keyed into the RD e-Donation system. */
+/** Step 2 "ยืนยันนำส่งสรรพากร": the finance office keyed the donation into the RD e-Donation system. The pop-up then offers the email. */
 export async function approveRdSubmission(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
   const admin = await requireStaff();
   const donationId = donationIdFrom(formData);
   if (!donationId) return { status: "error", message: "ไม่พบรายการบริจาค" };
-  if (formData.get("checkKeyed") !== "on") return { status: "error", message: "กรุณายืนยันว่าคีย์ข้อมูลเข้าระบบ e-Donation แล้ว" };
+  if (formData.get("checkKeyed") !== "on") return { status: "error", message: "กรุณายืนยันว่ากองคลังดำเนินการแล้ว" };
   const ipAddress = await clientIp();
-  let needTaxDeduction = true;
   try {
     await prisma.$transaction(async (tx) => {
-      const donation = await tx.donation.findUnique({ where: { donationId }, select: { needTaxDeduction: true } });
       const updated = await tx.donation.updateMany({
         where: { donationId, verificationStatus: "WAITING_TREASURY_RD" },
         data: { verificationStatus: "COMPLETED_RD", rdSubmittedBy: admin.userId, rdSubmittedAt: new Date() },
       });
-      if (!donation || updated.count !== 1) throw new AlreadyProcessed();
-      needTaxDeduction = donation.needTaxDeduction;
+      if (updated.count !== 1) throw new AlreadyProcessed();
       await tx.auditLog.create({ data: { userId: admin.userId, action: "APPROVE_RD_SUBMISSION", targetTable: "donations", targetId: donationId, ipAddress } });
     });
   } catch (error) {
     if (error instanceof AlreadyProcessed) return { status: "error", message: ALREADY_PROCESSED };
     console.error("RD approval failed", error instanceof Error ? error.message : "unknown error");
-    return { status: "error", message: "อนุมัติไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
+    return { status: "error", message: "บันทึกไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
   }
-  // Donors who did not ask for a tax deduction get no "sent to the Revenue Department" email.
-  if (!needTaxDeduction) {
-    refresh();
-    return { status: "success", message: "อนุมัติครั้งที่ 2 แล้ว (ผู้บริจาคไม่ประสงค์ลดหย่อนภาษี จึงไม่ส่งอีเมล)" };
-  }
-  const email = await sendRdConfirmationEmail(donationId);
   refresh();
-  return email.ok
-    ? { status: "success", message: `อนุมัติครั้งที่ 2 และส่งอีเมลยืนยันแล้ว${emailNote(email)}` }
-    : { status: "error", message: "อนุมัติครั้งที่ 2 แล้ว แต่ส่งอีเมลยืนยันไม่สำเร็จ กรุณากด “ส่งอีเมลอีกครั้ง”" };
+  return { status: "success", message: "ยืนยันนำส่งสรรพากรแล้ว" };
 }
 
-/** Resends email 1 (certificate) or email 2 (RD confirmation). `regenerate` re-renders the PDF with current settings. */
-export async function resendDonorEmail(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
+/** Sends (or resends) email 1 (certificate) or email 2 (RD confirmation). `regenerate` re-renders the PDF with current settings. */
+export async function sendDonorEmail(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
   const admin = await requireStaff();
   const donationId = donationIdFrom(formData);
   const kind = formData.get("kind");
   if (!donationId || (kind !== "certificate" && kind !== "rd")) return { status: "error", message: "ไม่พบรายการบริจาค" };
-  const donation = await prisma.donation.findUnique({ where: { donationId }, select: { verificationStatus: true, certificate: { select: { certificateId: true } } } });
+  const donation = await prisma.donation.findUnique({ where: { donationId }, select: { verificationStatus: true, email: true, certificate: { select: { certificateId: true } } } });
   if (!donation?.certificate || (kind === "rd" && donation.verificationStatus !== "COMPLETED_RD")) return { status: "error", message: "รายการนี้ยังส่งอีเมลประเภทนี้ไม่ได้" };
+  if (!donation.email) return { status: "error", message: NO_EMAIL };
   try {
     if (kind === "certificate" && formData.get("regenerate") === "on") await generateCertificatePdf(donationId);
   } catch (error) {
@@ -168,7 +162,28 @@ export async function resendDonorEmail(_previous: ReviewState, formData: FormDat
     return { status: "error", message: "สร้าง PDF ไม่สำเร็จ" };
   }
   const result = kind === "certificate" ? await sendCertificateEmail(donationId) : await sendRdConfirmationEmail(donationId);
-  await prisma.auditLog.create({ data: { userId: admin.userId, action: kind === "certificate" ? "RESEND_CERTIFICATE_EMAIL" : "RESEND_RD_EMAIL", targetTable: "donations", targetId: donationId, details: { ok: result.ok }, ipAddress: await clientIp() } });
+  await prisma.auditLog.create({ data: { userId: admin.userId, action: kind === "certificate" ? "SEND_CERTIFICATE_EMAIL" : "SEND_RD_EMAIL", targetTable: "donations", targetId: donationId, details: { ok: result.ok }, ipAddress: await clientIp() } });
   refresh();
-  return result.ok ? { status: "success", message: `ส่งอีเมลแล้ว${emailNote(result)}` } : { status: "error", message: result.error };
+  return result.ok ? { status: "success", message: `ส่งอีเมลถึง ${donation.email} แล้ว${emailNote(result)}` } : { status: "error", message: result.error };
+}
+
+/** Subject and body for opening the email in the staff member's own mail program (mailto:). */
+export async function getEmailDraft(donationId: string, kind: "certificate" | "rd"): Promise<EmailDraft | { error: string }> {
+  await requireStaff();
+  if (!UUID.test(donationId) || (kind !== "certificate" && kind !== "rd")) return { error: "ไม่พบรายการบริจาค" };
+  return emailDraft(donationId, kind).catch(() => ({ error: "ไม่พบรายการบริจาค" }));
+}
+
+/** Staff confirm they sent the email from their own mail program; recorded like an SMTP send. */
+export async function confirmManualEmail(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
+  const admin = await requireStaff();
+  const donationId = donationIdFrom(formData);
+  const kind = formData.get("kind");
+  if (!donationId || (kind !== "certificate" && kind !== "rd")) return { status: "error", message: "ไม่พบรายการบริจาค" };
+  const donation = await prisma.donation.findUnique({ where: { donationId }, select: { verificationStatus: true, certificate: { select: { certificateId: true } } } });
+  if (!donation?.certificate || (kind === "rd" && donation.verificationStatus !== "COMPLETED_RD")) return { status: "error", message: "รายการนี้ยังส่งอีเมลประเภทนี้ไม่ได้" };
+  await markEmailSentManually(donationId, kind);
+  await prisma.auditLog.create({ data: { userId: admin.userId, action: kind === "certificate" ? "SEND_CERTIFICATE_EMAIL_MANUAL" : "SEND_RD_EMAIL_MANUAL", targetTable: "donations", targetId: donationId, ipAddress: await clientIp() } });
+  refresh();
+  return { status: "success", message: "บันทึกว่าส่งอีเมลแล้ว" };
 }
