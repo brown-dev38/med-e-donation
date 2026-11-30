@@ -64,13 +64,14 @@ export async function changeDonationStatus(_previous: ReviewState, formData: For
 /**
  * Deletes a donation with its certificate, export rows and notifications, then its slip and PDF files.
  * Export batches that contained it are reduced accordingly. The certificate number is not reused.
+ * Returns an error message, or the deleted reference number.
  */
-export async function deleteDonation(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
+async function removeDonation(formData: FormData): Promise<{ error: string } | { referenceNo: string }> {
   const admin = await requireAdmin();
   const donationId = formData.get("donationId");
-  if (typeof donationId !== "string" || !UUID.test(donationId)) return { status: "error", message: "ไม่พบรายการบริจาค" };
+  if (typeof donationId !== "string" || !UUID.test(donationId)) return { error: "ไม่พบรายการบริจาค" };
   const reason = readReason(formData);
-  if (!reason) return { status: "error", message: "กรุณาระบุเหตุผล 5–1,000 ตัวอักษร" };
+  if (!reason) return { error: "กรุณาระบุเหตุผล 5–1,000 ตัวอักษร" };
 
   const donation = await prisma.donation.findUnique({
     where: { donationId },
@@ -80,8 +81,8 @@ export async function deleteDonation(_previous: ReviewState, formData: FormData)
       exportItems: { select: { batchId: true } },
     },
   });
-  if (!donation) return { status: "error", message: "ไม่พบรายการบริจาค" };
-  if (String(formData.get("confirmReference") ?? "").trim() !== donation.referenceNo) return { status: "error", message: "เลขอ้างอิงที่พิมพ์ยืนยันไม่ตรงกับรายการ" };
+  if (!donation) return { error: "ไม่พบรายการบริจาค (อาจถูกลบไปแล้ว)" };
+  if (String(formData.get("confirmReference") ?? "").trim() !== donation.referenceNo) return { error: "เลขอ้างอิงที่พิมพ์ยืนยันไม่ตรงกับรายการ" };
 
   try {
     await prisma.$transaction(async (tx) => {
@@ -104,10 +105,25 @@ export async function deleteDonation(_previous: ReviewState, formData: FormData)
     });
   } catch (error) {
     console.error("Donation delete failed", error instanceof Error ? error.message : "unknown error");
-    return { status: "error", message: "ลบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
+    return { error: "ลบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" };
   }
   // Files go after the rows, so a failed delete never leaves a record without its slip.
   await deleteSlip(donation.slipFilePath).catch(() => {});
   if (donation.certificate?.pdfFilePath) await deleteSlip(donation.certificate.pdfFilePath).catch(() => {});
-  redirect("/admin/donations?deleted=" + encodeURIComponent(donation.referenceNo));
+  return { referenceNo: donation.referenceNo };
+}
+
+/** From the detail page: delete, then go back to the list (the detail page no longer exists). */
+export async function deleteDonation(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
+  const result = await removeDonation(formData);
+  if ("error" in result) return { status: "error", message: result.error };
+  redirect("/admin/donations?deleted=" + encodeURIComponent(result.referenceNo));
+}
+
+/** From the list: delete and stay on the same tab, filters and page. */
+export async function deleteDonationFromList(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
+  const result = await removeDonation(formData);
+  if ("error" in result) return { status: "error", message: result.error };
+  refresh();
+  return { status: "success", message: `ลบรายการ ${result.referenceNo} แล้ว` };
 }

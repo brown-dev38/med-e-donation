@@ -10,6 +10,7 @@ import { ExportSelectionProvider, RowCheckbox, SelectAllCheckbox } from "./expor
 import { ReviewButton, ReviewProvider } from "./review-modal";
 import SearchBox from "./search-box";
 import { STEP_PAYMENT, STEP_RD } from "./steps";
+import DeleteDonationButton from "./delete-donation";
 
 export const metadata: Metadata = { title: "ตรวจสอบรายการบริจาค | MED e-Donation" };
 export const instant = false;
@@ -25,6 +26,25 @@ const TAB_HELP: Record<string, string> = {
   ALL: "รายการบริจาคทุกสถานะ",
 };
 const EMAIL_TEXT = { SENT: "ส่งอีเมลแล้ว", FAILED: "ส่งอีเมลไม่สำเร็จ", PENDING: "ยังไม่ส่งอีเมล" } as const;
+
+// transfer_date (DATE) and transfer_time (TIME) are UTC wall-clock values; split so the date never wraps away from its time.
+const transferDay = (date: Date) => date.toLocaleDateString("th-TH", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+const transferClock = (time: Date) => `${time.toISOString().slice(11, 16)} น.`;
+
+function EyeIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+function PdfIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 4v11m-4-4 4 4 4-4M5 20h14" />
+    </svg>
+  );
+}
 
 /** Tabs whose rows can be exported for the finance office (payment confirmed). */
 const EXPORT_TABS = ["WAITING_TREASURY_RD", "COMPLETED_RD", "ALL"];
@@ -42,7 +62,8 @@ function buildHref(params: { status: string; q: string; page?: number; exp?: Exp
 }
 
 async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/donations">["searchParams"] }) {
-  await requireStaff();
+  const staff = await requireStaff();
+  const isAdmin = staff.role === "ADMIN";
   const params = await searchParams;
   const status = typeof params.status === "string" && (params.status === "ALL" || STATUSES.includes(params.status as DonationStatus)) ? params.status : "PENDING_SLIP_CHECK";
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
@@ -111,13 +132,17 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
         <p className="admin-empty">{exp === "pending" ? "ไม่มีรายการที่ยังไม่ส่งออก" : q ? "ไม่พบรายการที่ตรงกับคำค้นหา" : status === "PENDING_SLIP_CHECK" ? "ไม่มีสลิปรอตรวจสอบ" : "ยังไม่มีรายการในสถานะนี้"}</p>
       ) : (
         <ExportSelectionProvider exportable={items.filter((item) => item.exportable).map((item) => item.donationId)} exported={items.filter((item) => item.exported).map((item) => item.donationId)}>
-          <div className="admin-table-wrap">
-            <table className="admin-table">
+          <div className="admin-table-wrap dl-wrap">
+            <table className="admin-table dl-table">
               <thead>
                 <tr>
                   <th scope="col" className="dx-col"><SelectAllCheckbox /></th>
-                  <th scope="col">เลขอ้างอิง</th><th scope="col">วัน–เวลาที่โอน</th><th scope="col">ผู้บริจาค</th>
-                  <th scope="col" className="admin-num">จำนวนเงิน (บาท)</th><th scope="col">สถานะ</th><th scope="col">ใบอนุโมทนาบัตร</th><th scope="col">ส่งออกกองคลัง</th><th scope="col">ดำเนินการ</th>
+                  <th scope="col">รายการ / วันที่โอน</th>
+                  <th scope="col">ผู้บริจาค</th>
+                  <th scope="col" className="admin-num">จำนวนเงิน (บาท)</th>
+                  <th scope="col">สถานะ</th>
+                  <th scope="col">ใบอนุโมทนาบัตร</th>
+                  <th scope="col" className="dl-actions-col"><span className="admin-sr-only">ดำเนินการ</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -126,30 +151,48 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
                   const overdue = row.verificationStatus !== "COMPLETED_RD" && row.verificationStatus !== "REJECTED" && row.edonationSlaDueDate && row.edonationSlaDueDate.toISOString().slice(0, 10) < today;
                   const actionable = row.verificationStatus === "PENDING_SLIP_CHECK" || row.verificationStatus === "WAITING_TREASURY_RD";
                   return (
-                    <tr key={row.donationId}>
-                      <td className="dx-col">{item.exportable && <RowCheckbox id={row.donationId} label={`${item.donorName} ${row.referenceNo}`} />}</td>
-                      <td><strong className="admin-ref">{row.referenceNo}</strong><small>ส่งเมื่อ {item.createdAt}</small></td>
-                      <td>{item.transfer}</td>
-                      <td>{item.donorName}<small>{row.taxIdMasked}{!row.email && " · ไม่มีอีเมล"}</small><small>{row.studentRecipientName ? `นิสิต: ${row.studentRecipientName}` : "คณะจัดสรร"}</small></td>
-                      <td className="admin-num"><strong>{item.amount}</strong></td>
-                      <td><StatusBadge status={row.verificationStatus} />{item.possibleDuplicate && <span className="admin-flag">สลิปอาจซ้ำ</span>}{overdue && <span className="admin-flag">เกิน 2 สัปดาห์</span>}</td>
-                      <td>
+                    <tr key={row.donationId} className={actionable ? "dl-row-actionable" : undefined}>
+                      <td className="dx-col" data-label="เลือก">{item.exportable && <RowCheckbox id={row.donationId} label={`${item.donorName} ${row.referenceNo}`} />}</td>
+                      <td data-label="รายการ">
+                        <Link className="dl-ref" href={`/admin/donations/${row.donationId}`}>{row.referenceNo}</Link>
+                        <span className="dl-sub dl-nowrap">โอน {transferDay(row.transferDate)} · {transferClock(row.transferTime)}</span>
+                      </td>
+                      <td data-label="ผู้บริจาค" className="dl-donor">
+                        <span className="dl-name">{item.donorName}</span>
+                        <span className="dl-sub dl-nowrap"><span className="admin-mono">{row.taxIdMasked}</span> · {item.donorType}</span>
+                        <span className="dl-sub">{row.studentRecipientName ? `นิสิต: ${row.studentRecipientName}` : "คณะจัดสรร"}{!row.email && <span className="dl-warn"> · ไม่มีอีเมล</span>}</span>
+                      </td>
+                      <td data-label="จำนวนเงิน" className="admin-num"><strong className="dl-amount">{item.amount}</strong></td>
+                      <td data-label="สถานะ">
+                        <div className="dl-badges">
+                          <StatusBadge status={row.verificationStatus} />
+                          {item.exportable && (item.exported
+                            ? <span className="dx-badge dx-badge-done" title={item.exportedBatch ?? undefined}>ส่งออกแล้ว</span>
+                            : <span className="dx-badge dx-badge-pending">ยังไม่ส่งออก</span>)}
+                          {item.possibleDuplicate && <span className="admin-flag">สลิปอาจซ้ำ</span>}
+                          {overdue && <span className="admin-flag">เกิน 2 สัปดาห์</span>}
+                        </div>
+                        {item.exported && item.exportedBatch && <span className="dl-sub">{item.exportedBatch.split(" · ")[0]}</span>}
+                      </td>
+                      <td data-label="ใบอนุโมทนาบัตร">
                         {row.certificate ? (
                           <>
-                            <span className="admin-mono">{row.certificate.documentNo}</span>
-                            <small>{row.email ? EMAIL_TEXT[row.certificate.emailSentStatus] : "ไม่มีอีเมล"}</small>
-                            <a className="admin-inline-link" href={`/admin/certificates/${row.donationId}?download=1`} aria-label={`ดาวน์โหลดใบอนุโมทนาบัตร ${row.referenceNo}`}>ดาวน์โหลด PDF</a>
+                            <span className="admin-mono dl-nowrap">{row.certificate.documentNo}</span>
+                            <span className="dl-sub dl-cert-meta">
+                              {row.email ? EMAIL_TEXT[row.certificate.emailSentStatus] : "ไม่มีอีเมล"}
+                              <a className="dl-pdf" href={`/admin/certificates/${row.donationId}?download=1`} aria-label={`ดาวน์โหลดใบอนุโมทนาบัตร ${row.referenceNo}`}><PdfIcon /> PDF</a>
+                            </span>
                           </>
                         ) : <span className="admin-muted">—</span>}
                       </td>
-                      <td>
-                        {!item.exportable ? <span className="admin-muted">—</span>
-                          : item.exported ? <><span className="dx-badge dx-badge-done">ส่งออกแล้ว</span>{item.exportedBatch && <small>{item.exportedBatch}</small>}</>
-                          : <span className="dx-badge dx-badge-pending">ยังไม่ส่งออก</span>}
-                      </td>
-                      <td className="admin-row-actions">
-                        {actionable && <ReviewButton item={item} />}
-                        <Link className={actionable ? "admin-inline-link" : "admin-button admin-button-small admin-button-ghost"} href={`/admin/donations/${row.donationId}`} aria-label={`เปิดรายการ ${row.referenceNo}`}>รายละเอียด</Link>
+                      <td className="dl-actions">
+                        <div className="dl-actions-inner">
+                          {actionable && <ReviewButton item={item} />}
+                          <Link className="dl-icon-button" href={`/admin/donations/${row.donationId}`} aria-label={`เปิดรายการ ${row.referenceNo}`} title="ดูรายละเอียด"><EyeIcon /></Link>
+                          {isAdmin && (
+                            <DeleteDonationButton target={{ donationId: row.donationId, referenceNo: row.referenceNo, donorName: item.donorName, amount: item.amount, statusLabel: STATUS_LABELS[row.verificationStatus], documentNo: row.certificate?.documentNo ?? null }} />
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

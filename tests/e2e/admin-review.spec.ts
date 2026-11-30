@@ -220,3 +220,42 @@ test("staff reject a slip with a reason", async ({ page }) => {
   expect(saved.verificationStatus).toBe("REJECTED");
   expect(saved.rejectionReason).toBe("ไม่พบยอดเงินเข้าใน Book Bank");
 });
+
+test("admin deletes a donation from the list and stays on the same tab", async ({ page }) => {
+  const donation = await createDonation("delete", taxIdWithCheckDigit("310050054321"));
+  await signIn(page);
+  await page.goto(`/admin/donations?q=${encodeURIComponent(donation.referenceNo)}`);
+  const row = page.getByRole("row").filter({ hasText: donation.referenceNo });
+  await expect(row).toBeVisible();
+
+  await row.getByRole("button", { name: `ลบ ${donation.referenceNo}` }).click();
+  const dialog = page.getByRole("dialog", { name: `ลบรายการ ${donation.referenceNo}?` });
+  await expect(dialog).toContainText("1,500.00 บาท");
+  const submit = dialog.getByRole("button", { name: "ลบถาวร" });
+  await dialog.getByLabel("เหตุผลที่ลบ").fill("ผู้บริจาคส่งข้อมูลซ้ำ");
+  await expect(submit).toBeDisabled(); // the reference number must be typed first
+  await dialog.getByLabel(/พิมพ์เลขอ้างอิง/).fill(donation.referenceNo);
+  await submit.click();
+
+  await expectToast(page, `ลบรายการ ${donation.referenceNo} แล้ว`);
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`q=${donation.referenceNo}`)); // same tab and search, no redirect
+  await expect(row).toHaveCount(0);
+  expect(await prisma.donation.count({ where: { donationId: donation.donationId } })).toBe(0);
+  const log = await prisma.auditLog.findFirstOrThrow({ where: { action: "DELETE_DONATION", targetId: donation.donationId } });
+  expect(log.details).toMatchObject({ reason: "ผู้บริจาคส่งข้อมูลซ้ำ", referenceNo: donation.referenceNo });
+});
+
+test("employees do not see the delete button", async ({ page }) => {
+  const donation = await createDonation("nodelete", taxIdWithCheckDigit("310050067890"));
+  await prisma.adminUser.update({ where: { userId }, data: { role: "EMPLOYEE" } });
+  try {
+    await signIn(page);
+    await page.goto(`/admin/donations?q=${encodeURIComponent(donation.referenceNo)}`);
+    const row = page.getByRole("row").filter({ hasText: donation.referenceNo });
+    await expect(row.getByRole("link", { name: `เปิดรายการ ${donation.referenceNo}` })).toBeVisible();
+    await expect(row.getByRole("button", { name: `ลบ ${donation.referenceNo}` })).toHaveCount(0);
+  } finally {
+    await prisma.adminUser.update({ where: { userId }, data: { role: "ADMIN" } });
+  }
+});
