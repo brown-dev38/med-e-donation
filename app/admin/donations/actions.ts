@@ -4,6 +4,7 @@ import { refresh } from "next/cache";
 import { headers } from "next/headers";
 import { Prisma } from "@/generated/prisma/client";
 import { requireStaff } from "@/lib/auth";
+import { getCertificateSettings } from "@/lib/certificate-settings";
 import { fiscalYearBe, formatDocumentNo } from "@/lib/certificate-number";
 import { decryptTaxId } from "@/lib/donor-crypto";
 import { emailDraft, generateCertificatePdf, markEmailSentManually, NO_EMAIL, sendCertificateEmail, sendRdConfirmationEmail, type EmailDraft, type EmailResult } from "@/lib/donor-notifications";
@@ -146,35 +147,45 @@ export async function approveRdSubmission(_previous: ReviewState, formData: Form
   return { status: "success", message: "ยืนยันนำส่งสรรพากรแล้ว" };
 }
 
-/** Sends (or resends) email 1 (certificate) or email 2 (RD confirmation). `regenerate` re-renders the PDF with current settings. */
+/** The server sends (or resends) email 1 (certificate) or email 2 (RD confirmation). Only when automatic sending is turned on. */
 export async function sendDonorEmail(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
   const admin = await requireStaff();
   const donationId = donationIdFrom(formData);
   const kind = formData.get("kind");
+  if (!(await getCertificateSettings()).emailAutoSend) return { status: "error", message: "ยังไม่เปิดใช้การส่งอีเมลอัตโนมัติ" };
   if (!donationId || (kind !== "certificate" && kind !== "rd")) return { status: "error", message: "ไม่พบรายการบริจาค" };
   const donation = await prisma.donation.findUnique({ where: { donationId }, select: { verificationStatus: true, email: true, certificate: { select: { certificateId: true } } } });
   if (!donation?.certificate || (kind === "rd" && donation.verificationStatus !== "COMPLETED_RD")) return { status: "error", message: "รายการนี้ยังส่งอีเมลประเภทนี้ไม่ได้" };
   if (!donation.email) return { status: "error", message: NO_EMAIL };
-  try {
-    if (kind === "certificate" && formData.get("regenerate") === "on") await generateCertificatePdf(donationId);
-  } catch (error) {
-    console.error("Certificate PDF generation failed", error instanceof Error ? error.message : "unknown error");
-    return { status: "error", message: "สร้าง PDF ไม่สำเร็จ" };
-  }
   const result = kind === "certificate" ? await sendCertificateEmail(donationId) : await sendRdConfirmationEmail(donationId);
   await prisma.auditLog.create({ data: { userId: admin.userId, action: kind === "certificate" ? "SEND_CERTIFICATE_EMAIL" : "SEND_RD_EMAIL", targetTable: "donations", targetId: donationId, details: { ok: result.ok }, ipAddress: await clientIp() } });
   refresh();
   return result.ok ? { status: "success", message: `ส่งอีเมลถึง ${donation.email} แล้ว${emailNote(result)}` } : { status: "error", message: result.error };
 }
 
-/** Subject and body for opening the email in the staff member's own mail program (mailto:). */
+/** Re-renders the certificate PDF with the current settings, keeping its number. */
+export async function regenerateCertificate(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
+  const admin = await requireStaff();
+  const donationId = donationIdFrom(formData);
+  if (!donationId) return { status: "error", message: "ไม่พบรายการบริจาค" };
+  try {
+    await generateCertificatePdf(donationId);
+  } catch (error) {
+    console.error("Certificate PDF generation failed", error instanceof Error ? error.message : "unknown error");
+    return { status: "error", message: "สร้าง PDF ไม่สำเร็จ" };
+  }
+  await prisma.auditLog.create({ data: { userId: admin.userId, action: "REGENERATE_CERTIFICATE", targetTable: "donations", targetId: donationId, ipAddress: await clientIp() } });
+  return { status: "success", message: "สร้าง PDF ใหม่แล้ว" };
+}
+
+/** Recipient, subject and body for the email dialog. */
 export async function getEmailDraft(donationId: string, kind: "certificate" | "rd"): Promise<EmailDraft | { error: string }> {
   await requireStaff();
   if (!UUID.test(donationId) || (kind !== "certificate" && kind !== "rd")) return { error: "ไม่พบรายการบริจาค" };
   return emailDraft(donationId, kind).catch(() => ({ error: "ไม่พบรายการบริจาค" }));
 }
 
-/** Staff confirm they sent the email from their own mail program; recorded like an SMTP send. */
+/** Staff record that they sent the copied email themselves. */
 export async function confirmManualEmail(_previous: ReviewState, formData: FormData): Promise<ReviewState> {
   const admin = await requireStaff();
   const donationId = donationIdFrom(formData);

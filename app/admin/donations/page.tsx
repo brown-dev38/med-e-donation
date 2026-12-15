@@ -5,12 +5,15 @@ import type { Prisma } from "@/generated/prisma/client";
 import { requireStaff } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { STATUS_LABELS, StatusBadge, type DonationStatus } from "../admin-shell";
+import { clampPage, Pagination } from "../pagination";
 import { reviewItemSelect, toReviewItem } from "./review-item";
 import { ExportSelectionProvider, RowCheckbox, SelectAllCheckbox } from "./export-selection";
 import { ReviewButton, ReviewProvider } from "./review-modal";
 import SearchBox from "./search-box";
 import { STEP_PAYMENT, STEP_RD } from "./steps";
 import DeleteDonationButton from "./delete-donation";
+import EmailDialog from "./email-dialog";
+import { EyeIcon, MailIcon } from "./icons";
 
 export const metadata: Metadata = { title: "ตรวจสอบรายการบริจาค | MED e-Donation" };
 export const instant = false;
@@ -31,13 +34,6 @@ const EMAIL_TEXT = { SENT: "ส่งอีเมลแล้ว", FAILED: "ส�
 const transferDay = (date: Date) => date.toLocaleDateString("th-TH", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
 const transferClock = (time: Date) => `${time.toISOString().slice(11, 16)} น.`;
 
-function EyeIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
 function PdfIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -67,7 +63,6 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
   const params = await searchParams;
   const status = typeof params.status === "string" && (params.status === "ALL" || STATUSES.includes(params.status as DonationStatus)) ? params.status : "PENDING_SLIP_CHECK";
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
-  const page = Math.max(1, Math.min(1000, Number(params.page) || 1));
   const showExport = EXPORT_TABS.includes(status);
   const exp: ExportFilter = showExport && (params.export === "pending" || params.export === "done") ? params.export : "";
 
@@ -78,16 +73,17 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
   // "Not exported / exported" only makes sense once the payment is confirmed.
   const confirmed: Prisma.DonationWhereInput = { ...base, verificationStatus: status === "ALL" ? { in: ["WAITING_TREASURY_RD", "COMPLETED_RD"] } : (status as DonationStatus) };
   const where: Prisma.DonationWhereInput = exp ? { ...confirmed, edonationExportStatus: exp === "done" ? "EXPORTED" : "PENDING" } : base;
-  const [rows, total, counts, exportCounts] = await Promise.all([
+  const total = await prisma.donation.count({ where });
+  const page = clampPage(params.page, total, PAGE_SIZE);
+  const [rows, counts, exportCounts] = await Promise.all([
     prisma.donation.findMany({
       where,
       // Oldest first while waiting, so the 2-week deadline is worked in order.
-      orderBy: status === "PENDING_SLIP_CHECK" ? { createdAt: "asc" } : { createdAt: "desc" },
+      orderBy: [{ createdAt: status === "PENDING_SLIP_CHECK" ? "asc" : "desc" }, { donationId: "asc" }],
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
       select: reviewItemSelect,
     }),
-    prisma.donation.count({ where }),
     prisma.donation.groupBy({ by: ["verificationStatus"], _count: { _all: true } }),
     showExport ? prisma.donation.groupBy({ by: ["edonationExportStatus"], where: confirmed, _count: { _all: true } }) : Promise.resolve([]),
   ]);
@@ -97,7 +93,6 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
   };
   const items = rows.map(toReviewItem);
   const countFor = (key: string) => key === "ALL" ? counts.reduce((sum, row) => sum + row._count._all, 0) : counts.find((row) => row.verificationStatus === key)?._count._all ?? 0;
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const today = new Date().toISOString().slice(0, 10);
 
   return (
@@ -150,6 +145,7 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
                   const item = items[index];
                   const overdue = row.verificationStatus !== "COMPLETED_RD" && row.verificationStatus !== "REJECTED" && row.edonationSlaDueDate && row.edonationSlaDueDate.toISOString().slice(0, 10) < today;
                   const actionable = row.verificationStatus === "PENDING_SLIP_CHECK" || row.verificationStatus === "WAITING_TREASURY_RD";
+                  const hasRdEmail = row.verificationStatus === "COMPLETED_RD" && row.needTaxDeduction && !!row.email; // the second email
                   return (
                     <tr key={row.donationId} className={actionable ? "dl-row-actionable" : undefined}>
                       <td className="dx-col" data-label="เลือก">{item.exportable && <RowCheckbox id={row.donationId} label={`${item.donorName} ${row.referenceNo}`} />}</td>
@@ -167,12 +163,11 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
                         <div className="dl-badges">
                           <StatusBadge status={row.verificationStatus} />
                           {item.exportable && (item.exported
-                            ? <span className="dx-badge dx-badge-done" title={item.exportedBatch ?? undefined}>ส่งออกแล้ว</span>
-                            : <span className="dx-badge dx-badge-pending">ยังไม่ส่งออก</span>)}
+                            ? <span className="dl-export"><span className="dx-badge dx-badge-done" title={item.exportedBatch ?? undefined}>ส่งออกแล้ว</span>{item.exportedBatch && <span className="dl-batch">{item.exportedBatch.split(" · ")[0]}</span>}</span>
+                            : <span className="dx-badge dx-badge-pending" title="ยังไม่เคยกดส่งออก Excel หรือ PDF ให้กองคลัง">ยังไม่ส่งออก</span>)}
                           {item.possibleDuplicate && <span className="admin-flag">สลิปอาจซ้ำ</span>}
                           {overdue && <span className="admin-flag">เกิน 2 สัปดาห์</span>}
                         </div>
-                        {item.exported && item.exportedBatch && <span className="dl-sub">{item.exportedBatch.split(" · ")[0]}</span>}
                       </td>
                       <td data-label="ใบอนุโมทนาบัตร">
                         {row.certificate ? (
@@ -182,6 +177,7 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
                               {row.email ? EMAIL_TEXT[row.certificate.emailSentStatus] : "ไม่มีอีเมล"}
                               <a className="dl-pdf" href={`/admin/certificates/${row.donationId}?download=1`} aria-label={`ดาวน์โหลดใบอนุโมทนาบัตร ${row.referenceNo}`}><PdfIcon /> PDF</a>
                             </span>
+                            {hasRdEmail && <span className="dl-sub">ยืนยันสรรพากร: {item.rdEmailSent ? "ส่งอีเมลแล้ว" : "ยังไม่ส่งอีเมล"}</span>}
                           </>
                         ) : <span className="admin-muted">—</span>}
                       </td>
@@ -189,6 +185,18 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
                         <div className="dl-actions-inner">
                           {actionable && <ReviewButton item={item} />}
                           <Link className="dl-icon-button" href={`/admin/donations/${row.donationId}`} aria-label={`เปิดรายการ ${row.referenceNo}`} title="ดูรายละเอียด"><EyeIcon /></Link>
+                          {item.exportable && row.certificate && (
+                            <EmailDialog
+                              donationId={row.donationId}
+                              kind={hasRdEmail && row.certificate.emailSentStatus === "SENT" ? "rd" : "certificate"}
+                              kinds={hasRdEmail ? ["certificate", "rd"] : ["certificate"]}
+                              label={row.email ? `ส่งอีเมล ${row.referenceNo}` : "ผู้บริจาคไม่ได้ระบุอีเมล"}
+                              icon={<MailIcon />}
+                              className="dl-icon-button"
+                              disabled={!row.email}
+                              allowRegenerate
+                            />
+                          )}
                           {isAdmin && (
                             <DeleteDonationButton target={{ donationId: row.donationId, referenceNo: row.referenceNo, donorName: item.donorName, amount: item.amount, statusLabel: STATUS_LABELS[row.verificationStatus], documentNo: row.certificate?.documentNo ?? null }} />
                           )}
@@ -202,13 +210,7 @@ async function DonationList({ searchParams }: { searchParams: PageProps<"/admin/
           </div>
         </ExportSelectionProvider>
       )}
-      {pages > 1 && (
-        <nav className="admin-pager" aria-label="หน้า">
-          {page > 1 ? <Link href={buildHref({ status, q, exp, page: page - 1 })}>← ก่อนหน้า</Link> : <span />}
-          <span>หน้า {page} / {pages} · {total.toLocaleString("th-TH")} รายการ</span>
-          {page < pages ? <Link href={buildHref({ status, q, exp, page: page + 1 })}>ถัดไป →</Link> : <span />}
-        </nav>
-      )}
+      {total > 0 && <Pagination page={page} total={total} size={PAGE_SIZE} href={(target) => buildHref({ status, q, exp, page: target })} />}
     </main>
     </ReviewProvider>
   );

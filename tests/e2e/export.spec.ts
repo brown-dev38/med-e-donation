@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import ExcelJS from "exceljs";
 import { expect, test, type Page } from "@playwright/test";
 import { createDatabaseClient } from "../../lib/database";
-import { confirmModal } from "./ui";
+import { confirmModal, expectToast } from "./ui";
 import { encryptTaxId, hashTaxId, maskTaxId } from "../../lib/donor-crypto";
 import { hashPassword } from "../../lib/password";
 
@@ -128,6 +128,34 @@ test("finance export from the donation list: tick one or many, Excel or PDF, exp
   expect(statuses.find((row) => row.verificationStatus === "PENDING_SLIP_CHECK")!.edonationExportStatus).toBe("PENDING");
   const actions = (await prisma.auditLog.findMany({ where: { userId, action: { contains: "EDONATION" } } })).map((log) => log.action).sort();
   expect(actions).toEqual(["DOWNLOAD_EXCEL_EDONATION", "DOWNLOAD_PDF_EDONATION", "EXPORT_EXCEL_EDONATION", "EXPORT_EXCEL_EDONATION"]);
+
+  // A donation encrypted with an earlier key no longer breaks the file: it is flagged with the masked number.
+  await prisma.donation.update({ where: { donationId: second.donationId }, data: { taxIdEncrypted: ["v1", ...[12, 16, 13].map((size) => randomBytes(size).toString("base64url"))].join(":") } });
+  for (const [label, magic] of [["Excel", "PK"], ["PDF", "%PDF"]]) {
+    await page.goto(`/admin/donations?status=WAITING_TREASURY_RD&q=${encodeURIComponent(TAG)}`);
+    await page.getByRole("checkbox", { name: `เลือก บริษัท หนึ่ง ${TAG} ${company.referenceNo}` }).check();
+    await page.getByRole("checkbox", { name: `เลือก บริษัท สอง ${TAG} ${second.referenceNo}` }).check();
+    const oldKeyDownload = page.waitForEvent("download");
+    await bar.getByRole("button", { name: `ส่งออก ${label}` }).click();
+    await confirmModal(page, `ส่งออก ${label}`);
+    const file = await (await oldKeyDownload).path();
+    expect((await readFile(file)).subarray(0, magic.length).toString()).toBe(magic);
+    await expectToast(page, "มี 1 รายการที่อ่านเลขผู้เสียภาษีเต็มไม่ได้");
+    if (label === "PDF") { await writeFile("test-results/export-unreadable.pdf", await readFile(file)); continue; }
+    const flagged = new ExcelJS.Workbook();
+    await flagged.xlsx.readFile(file);
+    const flaggedSheet = flagged.getWorksheet("e-Donation")!;
+    expect(String(flaggedSheet.getCell(3, 1).value)).toContain("มี 1 รายการ");
+    expect([5, 6].map((index) => flaggedSheet.getRow(index).getCell(2).value).sort()).toEqual([TAX_ID, maskTaxId(taxIdWithCheckDigit("110170023070"))].sort());
+  }
+  // If the file cannot be built at all, staff see an error and nothing is saved.
+  await page.route("**/admin/exports/*/download*", (route) => route.fulfill({ status: 500, body: "Could not build the file" }));
+  await page.getByRole("checkbox", { name: `เลือก บริษัท หนึ่ง ${TAG} ${company.referenceNo}` }).check(); // the selection clears after an export
+  await bar.getByRole("button", { name: "ส่งออก Excel" }).click();
+  await confirmModal(page, "ส่งออก Excel");
+  await expectToast(page, /สร้างไฟล์ไม่สำเร็จ/);
+  await page.unroute("**/admin/exports/*/download*");
+  await page.goto(`/admin/donations?status=WAITING_TREASURY_RD&export=pending&q=${encodeURIComponent(TAG)}`);
 
   // Leaving and coming back must not download anything again.
   let extraDownloads = 0;

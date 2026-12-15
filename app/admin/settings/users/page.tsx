@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { requireAdmin } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { formatThaiDateTime } from "../../admin-shell";
+import PagedTable from "../../paged-table";
 import { ROLE_LABELS } from "@/lib/roles";
 import { AddUserForm, UserRowActions } from "../user-forms";
 
@@ -25,11 +26,9 @@ async function UserSettings() {
         <AddUserForm />
         <section className="admin-panel">
           <div className="admin-panel-head"><h2>รายชื่อผู้ใช้งาน</h2><span className="admin-hint">ใช้งานอยู่ {active.toLocaleString("th-TH")} / {users.length.toLocaleString("th-TH")} บัญชี</span></div>
-          <div className="admin-table-wrap">
-            <table className="admin-table">
-              <thead><tr><th scope="col">ชื่อ–นามสกุล</th><th scope="col">ชื่อผู้ใช้</th><th scope="col">สิทธิ์</th><th scope="col">เข้าสู่ระบบล่าสุด</th><th scope="col">สถานะ</th><th scope="col"><span className="admin-sr-only">จัดการ</span></th></tr></thead>
-              <tbody>
-                {users.map((user) => {
+          <PagedTable
+            head={<tr><th scope="col">ชื่อ–นามสกุล</th><th scope="col">ชื่อผู้ใช้</th><th scope="col">สิทธิ์</th><th scope="col">เข้าสู่ระบบล่าสุด</th><th scope="col">สถานะ</th><th scope="col"><span className="admin-sr-only">จัดการ</span></th></tr>}
+            rows={users.map((user) => {
                   const isSelf = user.userId === admin.userId;
                   const locked = !!user.lockedUntil && user.lockedUntil > now;
                   return (
@@ -48,9 +47,7 @@ async function UserSettings() {
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+          />
         </section>
       </div>
     </main>

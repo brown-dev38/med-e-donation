@@ -3,7 +3,7 @@
 import { App } from "antd";
 import { createContext, useContext, useState, useTransition } from "react";
 import type { ReactNode } from "react";
-import { triggerDownload } from "@/app/components/download";
+import { downloadFile } from "@/app/components/download";
 import { useConfirm } from "@/app/components/feedback";
 import { exportDonations } from "./export-actions";
 
@@ -35,8 +35,14 @@ export function useExportDownload() {
         for (const id of ids) formData.append("donationId", id);
         const result = await exportDonations(null, formData).catch(() => null);
         if (result?.status === "success") {
-          triggerDownload(`/admin/exports/${result.batchId}/download?format=${format}`);
-          message.success(`ส่งออกชุด ${result.batchNo} (${result.count.toLocaleString("th-TH")} รายการ) แล้ว กำลังดาวน์โหลด ${FORMAT_LABEL[format]}`);
+          try {
+            const sent = await downloadFile(`/admin/exports/${result.batchId}/download?format=${format}`);
+            message.success(`ส่งออกชุด ${result.batchNo} (${result.count.toLocaleString("th-TH")} รายการ) แล้ว ดาวน์โหลด ${FORMAT_LABEL[format]} เรียบร้อย`);
+            const unreadable = Number(sent.get("X-Unreadable-Tax-Ids")) || 0;
+            if (unreadable > 0) message.warning(`มี ${unreadable.toLocaleString("th-TH")} รายการที่อ่านเลขผู้เสียภาษีเต็มไม่ได้ ในไฟล์เน้นสีแดงไว้`, 10);
+          } catch {
+            message.error(`บันทึกชุด ${result.batchNo} แล้ว แต่สร้างไฟล์ไม่สำเร็จ กรุณาส่งออกอีกครั้ง`, 8);
+          }
           resolve(true);
         } else {
           message.error(result?.message ?? "สร้างไฟล์ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");

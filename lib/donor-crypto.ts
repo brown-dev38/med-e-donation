@@ -30,6 +30,16 @@ export function decryptTaxId(encoded: string) {
   return Buffer.concat([decipher.update(Buffer.from(ciphertext, "base64url")), decipher.final()]).toString("utf8");
 }
 
+/** Like decryptTaxId, but null when the value was encrypted with another key. A missing or malformed key still throws. */
+export function tryDecryptTaxId(encoded: string) {
+  readKeys();
+  try {
+    return decryptTaxId(encoded);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Keyed SHA-256 (HMAC) for searching by tax ID without decrypting. A plain SHA-256 of a
  * 13-digit number can be reversed by brute force, so the hash is keyed.

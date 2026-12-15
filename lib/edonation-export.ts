@@ -1,7 +1,7 @@
 import "server-only";
 import ExcelJS from "exceljs";
 import type { Prisma } from "@/generated/prisma/client";
-import { decryptTaxId } from "./donor-crypto";
+import { tryDecryptTaxId } from "./donor-crypto";
 import { prisma } from "./prisma";
 
 // Files for the finance office (กองคลัง), exported from the donation list after the payment is
@@ -28,7 +28,11 @@ export const EXPORT_ORDER: Prisma.DonationOrderByWithRelationInput[] = [{ transf
 
 export const STATUS_TEXT: Record<string, string> = { WAITING_TREASURY_RD: "รอยืนยันกองคลัง", COMPLETED_RD: "ส่งสรรพากรแล้ว" };
 
-/** A saved batch with its donations in transfer order and tax IDs decrypted. Callers must audit the download. */
+/**
+ * A saved batch with its donations in transfer order and tax IDs decrypted. Callers must audit the download.
+ * A tax ID encrypted with an earlier key cannot be read: that row keeps the masked number and is flagged,
+ * so one old donation does not make the whole file fail.
+ */
 export async function loadExportBatch(batchId: number) {
   const batch = await prisma.edonationExportBatch.findUnique({
     where: { batchId },
@@ -40,26 +44,30 @@ export async function loadExportBatch(batchId: number) {
   if (!batch) return null;
   const donations = batch.items.map((item) => item.donation).sort((a, b) =>
     a.transferDate.getTime() - b.transferDate.getTime() || a.transferTime.getTime() - b.transferTime.getTime() || a.referenceNo.localeCompare(b.referenceNo));
-  const rows = donations.map((donation, index) => ({
-    no: index + 1,
-    taxId: decryptTaxId(donation.taxIdEncrypted),
-    donorType: donation.donorType === "CORPORATE" ? "นิติบุคคล" : "บุคคลธรรมดา",
-    prefix: donation.donorPrefix,
-    name: donation.donorName,
-    amount: Number(donation.amount.toString()),
-    transferDate: donation.transferDate,
-    transferTime: donation.transferTime.toISOString().slice(11, 16),
-    documentNo: donation.certificate?.documentNo ?? "",
-    referenceNo: donation.referenceNo,
-    fund: donation.fund.fundNameTh,
-    student: donation.studentRecipientName ?? "",
-    phone: donation.phone,
-    email: donation.email ?? "",
-    taxDeduction: donation.needTaxDeduction ? "ต้องการ" : "ไม่ต้องการ",
-    dueDate: donation.edonationSlaDueDate,
-    status: STATUS_TEXT[donation.verificationStatus] ?? donation.verificationStatus,
-  }));
-  return { batch, rows };
+  const rows = donations.map((donation, index) => {
+    const taxId = tryDecryptTaxId(donation.taxIdEncrypted);
+    return {
+      no: index + 1,
+      taxId: taxId ?? donation.taxIdMasked,
+      taxIdUnreadable: taxId === null,
+      donorType: donation.donorType === "CORPORATE" ? "นิติบุคคล" : "บุคคลธรรมดา",
+      prefix: donation.donorPrefix,
+      name: donation.donorName,
+      amount: Number(donation.amount.toString()),
+      transferDate: donation.transferDate,
+      transferTime: donation.transferTime.toISOString().slice(11, 16),
+      documentNo: donation.certificate?.documentNo ?? "",
+      referenceNo: donation.referenceNo,
+      fund: donation.fund.fundNameTh,
+      student: donation.studentRecipientName ?? "",
+      phone: donation.phone,
+      email: donation.email ?? "",
+      taxDeduction: donation.needTaxDeduction ? "ต้องการ" : "ไม่ต้องการ",
+      dueDate: donation.edonationSlaDueDate,
+      status: STATUS_TEXT[donation.verificationStatus] ?? donation.verificationStatus,
+    };
+  });
+  return { batch, rows, unreadable: rows.filter((row) => row.taxIdUnreadable).length };
 }
 
 export type ExportBatch = NonNullable<Awaited<ReturnType<typeof loadExportBatch>>>;
@@ -84,7 +92,10 @@ const COLUMNS: { header: string; key: keyof ExportBatch["rows"][number]; width: 
   { header: "สถานะ", key: "status", width: 18 },
 ];
 
-export async function buildExportWorkbook({ batch, rows }: ExportBatch) {
+/** Shown in both files when some tax IDs are only available masked. */
+export const unreadableNote = (count: number) => `คำเตือน: มี ${count} รายการที่ระบบอ่านเลขผู้เสียภาษีเต็มไม่ได้ (แสดงแบบปกปิดและเน้นสีแดง) ต้องขอเลขจากผู้บริจาคก่อนคีย์ e-Donation`;
+
+export async function buildExportWorkbook({ batch, rows, unreadable }: ExportBatch) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "MED UP e-Donation";
   workbook.created = batch.exportedAt;
@@ -96,6 +107,12 @@ export async function buildExportWorkbook({ batch, rows }: ExportBatch) {
   sheet.mergeCells(2, 1, 2, COLUMNS.length);
   sheet.getCell(2, 1).value = `คณะแพทยศาสตร์ มหาวิทยาลัยพะเยา · ส่งออกโดย ${batch.exporter.fullName} · ${batch.exportedAt.toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })} · ${batch.totalRecords} รายการ`;
   sheet.getCell(2, 1).font = { color: { argb: "FF5E6E62" } };
+
+  if (unreadable > 0) {
+    sheet.mergeCells(3, 1, 3, COLUMNS.length);
+    sheet.getCell(3, 1).value = unreadableNote(unreadable);
+    sheet.getCell(3, 1).font = { bold: true, color: { argb: "FFB8432A" } };
+  }
 
   const headerRow = sheet.getRow(4);
   COLUMNS.forEach((column, index) => {
@@ -116,6 +133,10 @@ export async function buildExportWorkbook({ batch, rows }: ExportBatch) {
       if (column.numFmt) cell.numFmt = column.numFmt;
       // Keep IDs and phone numbers as text so Excel does not drop leading zeros or use scientific notation.
       if (column.key === "taxId" || column.key === "phone") cell.numFmt = "@";
+      if (column.key === "taxId" && values.taxIdUnreadable) {
+        cell.font = { bold: true, color: { argb: "FFB8432A" } };
+        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFBE6E1" } };
+      }
     });
   });
 

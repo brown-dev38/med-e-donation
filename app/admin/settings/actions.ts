@@ -3,13 +3,18 @@
 import { randomUUID } from "node:crypto";
 import { refresh } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
-import { DEFAULT_CERTIFICATE_SETTINGS } from "@/lib/certificate-settings";
+import { parseDesign } from "@/lib/certificate-design";
+import { renderCertificatePdf, sampleCertificate } from "@/lib/certificate-pdf";
+import { DEFAULT_CERTIFICATE_SETTINGS, getCertificateSettings } from "@/lib/certificate-settings";
+import { readBackgroundUpload } from "@/lib/certificate-background";
+import { mailDelivery } from "@/lib/mailer";
 import { prisma } from "@/lib/prisma";
 import type { PaymentMode, QrType } from "@/generated/prisma/client";
 import { ACCOUNT_NOT_SET, accountIsSet, getSharedAccount, type PaymentAccount } from "@/lib/payment";
 import { qrTargetError } from "@/lib/promptpay";
 import { bankByCode } from "@/lib/thai-banks";
 import { deleteSlip, detectSlipType, savePrivateFile } from "@/lib/slip-storage";
+import { MAX_IMPORT_ROWS, parseStudentFile, splitStudentFields, validateStudent, type ParsedStudentRow, type StudentInput } from "@/lib/student-import";
 
 export type SettingsState = null | { status: "error" | "success"; message: string };
 
@@ -135,30 +140,98 @@ export async function saveFund(_previous: SettingsState, formData: FormData): Pr
   return { status: "success", message: data.isActive ? "บันทึกแล้ว กองทุนนี้เปิดรับบริจาค" : "บันทึกแล้ว (ปิดรับบริจาค)" };
 }
 
-/** Adds students from a textarea: one per line, "ชื่อ–นามสกุล, รหัสนิสิต, ชั้นปี" (code and year optional). */
+/** Adds students from a textarea: one per line, "รหัสนิสิต, ชื่อ–นามสกุล, ชั้นปี, หลักสูตร" (all but the name optional). */
 export async function addStudents(_previous: SettingsState, formData: FormData): Promise<SettingsState> {
   const admin = await requireAdmin();
   const lines = str(formData, "students", 50_000).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (lines.length === 0) return { status: "error", message: "กรุณากรอกรายชื่ออย่างน้อย 1 บรรทัด" };
-  if (lines.length > 500) return { status: "error", message: "เพิ่มได้ครั้งละไม่เกิน 500 รายชื่อ" };
-  const rows = [];
+  if (lines.length > MAX_IMPORT_ROWS) return { status: "error", message: `เพิ่มได้ครั้งละไม่เกิน ${MAX_IMPORT_ROWS} รายชื่อ` };
+  const rows: StudentInput[] = [];
   for (const [index, line] of lines.entries()) {
-    const [fullName = "", studentCode = "", year = ""] = line.split(/\s*[,\t]\s*/);
-    const yearLevel = year ? Number(year) : null;
-    if (fullName.length < 2 || fullName.length > 255) return { status: "error", message: `บรรทัดที่ ${index + 1}: ชื่อไม่ถูกต้อง` };
-    if (studentCode && !/^[A-Za-z0-9-]{1,20}$/.test(studentCode)) return { status: "error", message: `บรรทัดที่ ${index + 1}: รหัสนิสิตต้องเป็นตัวอักษรหรือตัวเลข ไม่เกิน 20 ตัว` };
-    if (yearLevel !== null && !(Number.isInteger(yearLevel) && yearLevel >= 1 && yearLevel <= 6)) return { status: "error", message: `บรรทัดที่ ${index + 1}: ชั้นปีต้องเป็น 1–6` };
-    rows.push({ fullName: fullName.replace(/\s+/g, " "), studentCode: studentCode || null, yearLevel });
+    const result = validateStudent(splitStudentFields(line.split(/\s*[,\t]\s*/)));
+    if ("error" in result) return { status: "error", message: `บรรทัดที่ ${index + 1}: ${result.error}` };
+    rows.push(result);
   }
+  const { added, skipped } = await saveStudents(admin.userId, rows, "ADD_STUDENTS");
+  return { status: "success", message: `เพิ่ม ${added} รายชื่อ${skipped ? ` (ข้าม ${skipped} รายชื่อที่มีอยู่แล้ว)` : ""}` };
+}
+
+/** Adds the students whose names are not in the list yet (names are the match key, as on the donation form). */
+async function saveStudents(userId: number, rows: StudentInput[], action: string, details: Record<string, unknown> = {}) {
   const existing = new Set((await prisma.scholarshipStudent.findMany({ select: { fullName: true } })).map((row) => row.fullName));
-  const fresh = rows.filter((row) => !existing.has(row.fullName));
+  const seen = new Set<string>();
+  const fresh = rows.filter((row) => !existing.has(row.fullName) && !seen.has(row.fullName) && seen.add(row.fullName));
   await prisma.$transaction([
     prisma.scholarshipStudent.createMany({ data: fresh }),
-    prisma.auditLog.create({ data: { userId: admin.userId, action: "ADD_STUDENTS", targetTable: "scholarship_students", targetId: "bulk", details: { added: fresh.length } } }),
+    prisma.auditLog.create({ data: { userId, action, targetTable: "scholarship_students", targetId: "bulk", details: { ...details, added: fresh.length } } }),
   ]);
   refresh();
-  const skipped = rows.length - fresh.length;
-  return { status: "success", message: `เพิ่ม ${fresh.length} รายชื่อ${skipped ? ` (ข้าม ${skipped} รายชื่อที่มีอยู่แล้ว)` : ""}` };
+  return { added: fresh.length, skipped: rows.length - fresh.length };
+}
+
+export type ImportPreviewRow = ParsedStudentRow & { status: "new" | "existing" | "repeated" | "error" };
+export type ImportPreview = null | { status: "error"; message: string } | { status: "success"; message?: string; fileName: string; rows: ImportPreviewRow[] };
+
+/** Reads the uploaded file and labels each row: new, already in the list, repeated in the file, or invalid. */
+async function readImportFile(formData: FormData): Promise<{ error: string } | { fileName: string; rows: ImportPreviewRow[] }> {
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.size === 0) return { error: "กรุณาเลือกไฟล์ Excel (.xlsx) หรือ CSV" };
+  const parsed = await parseStudentFile(new Uint8Array(await file.arrayBuffer()));
+  if ("error" in parsed) return parsed;
+  const existing = new Set((await prisma.scholarshipStudent.findMany({ select: { fullName: true } })).map((row) => row.fullName));
+  const seen = new Set<string>();
+  const rows = parsed.rows.map((row): ImportPreviewRow => {
+    if (row.error) return { ...row, status: "error" };
+    if (existing.has(row.fullName)) return { ...row, status: "existing" };
+    if (seen.has(row.fullName)) return { ...row, status: "repeated" };
+    seen.add(row.fullName);
+    return { ...row, status: "new" };
+  });
+  return { fileName: file.name.slice(0, 200), rows };
+}
+
+export async function previewStudentImport(_previous: ImportPreview, formData: FormData): Promise<ImportPreview> {
+  await requireAdmin();
+  const result = await readImportFile(formData);
+  return "error" in result ? { status: "error", message: result.error } : { status: "success", ...result };
+}
+
+/** Imports the same file again on the server (never the browser's copy of the preview). Invalid rows are skipped. */
+export async function importStudentFile(_previous: SettingsState, formData: FormData): Promise<SettingsState> {
+  const admin = await requireAdmin();
+  const result = await readImportFile(formData);
+  if ("error" in result) return { status: "error", message: result.error };
+  const valid = result.rows.filter((row) => row.status === "new").map(({ studentCode, fullName, yearLevel, program }) => ({ studentCode, fullName, yearLevel, program }));
+  if (valid.length === 0) return { status: "error", message: "ไม่มีรายชื่อใหม่ให้นำเข้า" };
+  const errors = result.rows.filter((row) => row.status === "error").length;
+  const { added, skipped } = await saveStudents(admin.userId, valid, "IMPORT_STUDENTS", { fileName: result.fileName, errors });
+  // Already listed = seen at preview time, plus any added by someone else since (skipped by saveStudents).
+  const duplicates = result.rows.filter((row) => row.status === "existing" || row.status === "repeated").length + skipped;
+  const notes = [duplicates ? `ข้าม ${duplicates} รายชื่อที่มีอยู่แล้ว` : "", errors ? `ข้าม ${errors} แถวที่ข้อมูลไม่ถูกต้อง` : ""].filter(Boolean);
+  return { status: "success", message: `นำเข้า ${added} รายชื่อจาก ${result.fileName}${notes.length ? ` (${notes.join(", ")})` : ""}` };
+}
+
+/** Edits one student's code, name, year and program. Past donations keep the name they were made with. */
+export async function editStudent(_previous: SettingsState, formData: FormData): Promise<SettingsState> {
+  const admin = await requireAdmin();
+  const studentId = Number(formData.get("studentId"));
+  if (!Number.isInteger(studentId) || studentId < 1) return { status: "error", message: "ไม่พบรายชื่อนิสิต" };
+  const result = validateStudent({ studentCode: str(formData, "studentCode", 50), fullName: str(formData, "fullName", 300), year: str(formData, "yearLevel", 5), program: str(formData, "program", 300) });
+  if ("error" in result) return { status: "error", message: result.error };
+  const before = await prisma.scholarshipStudent.findUnique({ where: { studentId }, select: { studentCode: true, fullName: true, yearLevel: true, program: true } });
+  if (!before) return { status: "error", message: "ไม่พบรายชื่อนิสิต" };
+  const changed = (Object.keys(result) as (keyof StudentInput)[]).filter((key) => before[key] !== result[key]);
+  if (changed.length === 0) return { status: "success", message: "ไม่มีข้อมูลที่เปลี่ยนแปลง" };
+  // The name is what donors pick, so it must stay unique.
+  if (changed.includes("fullName") && (await prisma.scholarshipStudent.count({ where: { fullName: result.fullName, studentId: { not: studentId } } }))) {
+    return { status: "error", message: `มีรายชื่อ ${result.fullName} อยู่แล้ว` };
+  }
+  await prisma.$transaction([
+    prisma.scholarshipStudent.update({ where: { studentId }, data: result }),
+    prisma.auditLog.create({ data: { userId: admin.userId, action: "STUDENT_UPDATE", targetTable: "scholarship_students", targetId: String(studentId), details: { changed } } }),
+  ]);
+  refresh();
+  return { status: "success", message: `บันทึกข้อมูล ${result.fullName} แล้ว` };
 }
 
 const STUDENT_DONE = { delete: "ลบรายชื่อแล้ว", activate: "แสดงรายชื่อบนฟอร์มแล้ว", deactivate: "ซ่อนรายชื่อจากฟอร์มแล้ว" } as const;
@@ -189,7 +262,9 @@ export async function saveCertificateSettings(_previous: SettingsState, formData
     values[name] = str(formData, name, max) || DEFAULT_CERTIFICATE_SETTINGS[name];
   }
 
-  const current = await prisma.certificateSetting.findUnique({ where: { settingId: 1 }, select: { signatureImagePath: true } });
+  const current = await prisma.certificateSetting.findUnique({ where: { settingId: 1 }, select: { signatureImagePath: true, emailAutoSend: true } });
+  const emailAutoSend = formData.get("emailSendMode") === "auto";
+  if (emailAutoSend && mailDelivery() === "none") return { status: "error", message: "เปิดส่งอัตโนมัติไม่ได้ เพราะยังไม่ได้ตั้งค่าเซิร์ฟเวอร์อีเมล (SMTP)" };
   let signatureImagePath = current?.signatureImagePath ?? null;
   const upload = formData.get("signature");
   if (upload instanceof File && upload.size > 0) {
@@ -205,12 +280,44 @@ export async function saveCertificateSettings(_previous: SettingsState, formData
   await prisma.$transaction([
     prisma.certificateSetting.upsert({
       where: { settingId: 1 },
-      create: { settingId: 1, ...values, signatureImagePath, updatedBy: admin.userId },
-      update: { ...values, signatureImagePath, updatedBy: admin.userId },
+      create: { settingId: 1, ...values, signatureImagePath, emailAutoSend, updatedBy: admin.userId },
+      update: { ...values, signatureImagePath, emailAutoSend, updatedBy: admin.userId },
     }),
-    prisma.auditLog.create({ data: { userId: admin.userId, action: "UPDATE_CERTIFICATE_SETTINGS", targetTable: "certificate_settings", targetId: "1" } }),
+    prisma.auditLog.create({ data: { userId: admin.userId, action: "UPDATE_CERTIFICATE_SETTINGS", targetTable: "certificate_settings", targetId: "1", details: emailAutoSend !== (current?.emailAutoSend ?? false) ? { emailAutoSend } : undefined } }),
   ]);
   if (current?.signatureImagePath && current.signatureImagePath !== signatureImagePath) await deleteSlip(current.signatureImagePath).catch(() => {});
   refresh();
   return { status: "success", message: "บันทึกการตั้งค่าแล้ว ใบอนุโมทนาบัตรที่ออกหลังจากนี้จะใช้รูปแบบใหม่" };
+}
+
+/** Colours, frame, logo and background image of the certificate. */
+export async function saveCertificateDesign(_previous: SettingsState, formData: FormData): Promise<SettingsState> {
+  const admin = await requireAdmin();
+  const design = parseDesign(formData);
+  if (!design) return { status: "error", message: "ค่าการออกแบบไม่ถูกต้อง กรุณาโหลดหน้าใหม่" };
+  const upload = await readBackgroundUpload(formData);
+  if (upload && "error" in upload) return { status: "error", message: upload.error };
+
+  const settings = await getCertificateSettings();
+  // Render once before saving: an image the PDF library cannot read must not break every certificate.
+  try {
+    await renderCertificatePdf(sampleCertificate(), { ...settings, ...design }, upload ?? undefined);
+  } catch (error) {
+    console.error("Certificate design test render failed", error instanceof Error ? error.message : "unknown error");
+    return { status: "error", message: "สร้าง PDF ด้วยภาพนี้ไม่ได้ กรุณาใช้ภาพอื่น" };
+  }
+  const backgroundImagePath = upload
+    ? await savePrivateFile(`settings/background-${randomUUID()}.${upload.format}`, upload.data)
+    : formData.get("removeBackground") === "on" ? null : settings.backgroundImagePath;
+  await prisma.$transaction([
+    prisma.certificateSetting.upsert({
+      where: { settingId: 1 },
+      create: { settingId: 1, ...DEFAULT_CERTIFICATE_SETTINGS, ...design, backgroundImagePath, updatedBy: admin.userId },
+      update: { ...design, backgroundImagePath, updatedBy: admin.userId },
+    }),
+    prisma.auditLog.create({ data: { userId: admin.userId, action: "UPDATE_CERTIFICATE_DESIGN", targetTable: "certificate_settings", targetId: "1" } }),
+  ]);
+  if (settings.backgroundImagePath && settings.backgroundImagePath !== backgroundImagePath) await deleteSlip(settings.backgroundImagePath).catch(() => {});
+  refresh();
+  return { status: "success", message: "บันทึกแบบแล้ว ใบที่ออกหลังจากนี้จะใช้แบบใหม่" };
 }

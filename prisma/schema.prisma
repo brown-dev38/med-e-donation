@@ -99,6 +99,8 @@ model ScholarshipStudent {
   fullName     String   @map("full_name") @db.VarChar(255)
   studentCode  String?  @map("student_code") @db.VarChar(20)
   yearLevel    Int?     @map("year_level") @db.SmallInt
+  /// Curriculum, e.g. แพทยศาสตรบัณฑิต. Free text; the admin list and donation form group by it.
+  program      String?  @db.VarChar(255)
   isActive     Boolean  @default(true) @map("is_active")
   createdAt    DateTime @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.DateTime(3)
@@ -123,6 +125,16 @@ model CertificateSetting {
   certificateEmailBody    String     @map("certificate_email_body") @db.Text
   rdEmailSubject          String     @map("rd_email_subject") @db.VarChar(255)
   rdEmailBody             String     @map("rd_email_body") @db.Text
+  emailAutoSend           Boolean    @default(false) @map("email_auto_send")
+  // Certificate design (lib/certificate-design.ts)
+  primaryColor            String     @default("#204d3c") @map("primary_color") @db.Char(7)
+  accentColor             String     @default("#b08d4a") @map("accent_color") @db.Char(7)
+  textColor               String     @default("#243e34") @map("text_color") @db.Char(7)
+  paperColor              String     @default("#fffdf8") @map("paper_color") @db.Char(7)
+  frameStyle              String     @default("double") @map("frame_style") @db.VarChar(10)
+  showLogo                Boolean    @default(true) @map("show_logo")
+  backgroundImagePath     String?    @map("background_image_path") @db.VarChar(500)
+  backgroundOpacity       Int        @default(100) @map("background_opacity") @db.UnsignedTinyInt
   updatedBy               Int?       @map("updated_by")
   updatedAt               DateTime   @default(now()) @updatedAt @map("updated_at") @db.DateTime(3)
   updater                 AdminUser? @relation(fields: [updatedBy], references: [userId], onDelete: SetNull)

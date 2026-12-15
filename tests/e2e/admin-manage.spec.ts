@@ -104,16 +104,43 @@ test("admin changes a status with a reason, and deletes a donation after typing 
   await confirmModal(page, "ยืนยันรับเงิน");
   await expect(modal.getByRole("heading", { name: `ออกใบอนุโมทนาบัตรเลขที่ ${documentNo}` })).toBeVisible({ timeout: 30_000 });
 
-  // mailto: opens the staff member's mail program (ignored by the test browser), then staff confirm it was sent.
+  // From the detail page: rebuild the PDF, download it to attach, then record the email as sent.
+  await modal.locator(".ant-modal-footer").getByRole("button", { name: "ปิด" }).click();
+  await page.getByRole("button", { name: "ส่งอีเมลใบอนุโมทนาบัตร" }).click();
+  const mail = page.locator(".em-modal");
+  await expect(mail.getByLabel("ผู้รับ", { exact: true })).toHaveValue("manage-e2e@example.test");
+  await mail.getByRole("button", { name: "สร้าง PDF ใหม่" }).click();
+  await expectToast(page, "สร้าง PDF ใหม่แล้ว");
   const pdfDownload = page.waitForEvent("download");
-  await modal.getByRole("button", { name: "เปิดในโปรแกรมอีเมล" }).click();
-  await pdfDownload; // the certificate to attach by hand
-  await expect(page.locator(".ant-modal-confirm")).toContainText("manage-e2e@example.test");
-  await confirmModal(page, "ส่งแล้ว");
+  await mail.getByRole("link", { name: "ดาวน์โหลด PDF" }).click();
+  expect((await pdfDownload).suggestedFilename()).toMatch(/\.pdf$/);
+  await mail.getByRole("button", { name: "บันทึกว่าส่งแล้ว" }).click();
   await expectToast(page, "บันทึกว่าส่งอีเมลแล้ว");
   saved = await prisma.donation.findUniqueOrThrow({ where: { donationId: confirmed.donationId }, include: { certificate: true } });
   expect(saved.certificate?.emailSentStatus).toBe("SENT");
-  await modal.locator(".ant-modal-footer").getByRole("button", { name: "ปิด" }).click();
+
+  // The button now offers a resend, and the dialog says when and how it was sent.
+  await page.getByRole("button", { name: "ส่งอีเมลอีกครั้ง" }).click();
+  await expect(mail.getByRole("note")).toContainText("เจ้าหน้าที่กดบันทึกว่าส่งเอง");
+  await expect(mail.getByRole("button", { name: "บันทึกว่าส่งอีกครั้งแล้ว" })).toBeVisible();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: "test-results/admin-email-resend.png" });
+
+  // With automatic sending chosen, that is the first option (not pressed here: it could send real email).
+  const before = await prisma.certificateSetting.findUnique({ where: { settingId: 1 } });
+  if (before) {
+    await prisma.certificateSetting.update({ where: { settingId: 1 }, data: { emailAutoSend: true } });
+    try {
+      await mail.locator(".em-footer").getByRole("button", { name: "ปิด" }).click();
+      await page.getByRole("button", { name: "ส่งอีเมลอีกครั้ง" }).click();
+      await expect(mail.getByRole("radio", { name: /ส่งอัตโนมัติ/ })).toBeChecked();
+      await expect(mail.getByRole("button", { name: "ส่งอีเมลเลย" })).toBeVisible();
+      await mail.getByRole("radio", { name: /ส่งเอง/ }).check();
+      await expect(mail.getByRole("button", { name: "คัดลอกเนื้อหา" })).toBeVisible();
+    } finally {
+      await prisma.certificateSetting.update({ where: { settingId: 1 }, data: { emailAutoSend: before.emailAutoSend, updatedAt: before.updatedAt } });
+    }
+  }
 
   // Delete: needs a reason and the typed reference number.
   await page.goto(`/admin/donations/${toDelete.donationId}`);

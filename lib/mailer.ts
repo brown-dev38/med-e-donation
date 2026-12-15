@@ -10,13 +10,16 @@ export type MailMessage = {
   attachments?: { filename: string; content: Buffer; contentType: string }[];
 };
 
+/** Where server-sent email goes: real SMTP, the development outbox, or nowhere (production without SMTP). */
+export const mailDelivery = (): "smtp" | "outbox" | "none" => (process.env.SMTP_HOST?.trim() ? "smtp" : process.env.NODE_ENV === "production" ? "none" : "outbox");
+
 /**
  * Sends through SMTP when SMTP_HOST is set. In development without SMTP, the message is
  * written to storage/outbox/*.eml so the flow can be tested without sending real email.
  * In production without SMTP it throws, so the caller records the email as FAILED.
  */
 export async function sendMail(message: MailMessage): Promise<{ delivery: "smtp" | "outbox"; location?: string }> {
-  const from = process.env.MAIL_FROM?.trim() || "MED UP e-Donation <no-reply@localhost>";
+  const from = process.env.MAIL_FROM?.trim() || process.env.SMTP_FROM?.trim() || "MED UP e-Donation <no-reply@localhost>";
   const host = process.env.SMTP_HOST?.trim();
 
   if (!host) {

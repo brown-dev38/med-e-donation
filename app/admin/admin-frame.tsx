@@ -8,9 +8,11 @@ import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
 import { logout } from "@/app/login/actions";
 import type { AdminRole } from "@/generated/prisma/enums";
 import { useConfirm } from "@/app/components/feedback";
+import { ROLE_LABELS } from "@/lib/roles";
+import { nameInitial } from "@/lib/initial";
 import LiveUpdates from "./live-updates";
 
-type IconName = "dashboard" | "slip" | "treasury" | "list" | "fund" | "students" | "certificate" | "site" | "logout" | "users";
+type IconName = "dashboard" | "slip" | "treasury" | "list" | "fund" | "students" | "certificate" | "site" | "logout" | "users" | "audit" | "account";
 
 function Icon({ name }: { name: IconName }) {
   const paths: Record<IconName, ReactNode> = {
@@ -24,6 +26,8 @@ function Icon({ name }: { name: IconName }) {
     site: <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />,
     logout: <path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 16l-4-4 4-4M6 12h11" />,
     users: <><circle cx="10" cy="8" r="3.5" /><path d="M3.5 20a6.5 6.5 0 0 1 10.6-5M18 14v6M15 17h6" /></>,
+    audit: <><path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1Z" /><path d="M16 5h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h2" /><path d="M9 11h6M9 15h4" /></>,
+    account: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="10" r="3" /><path d="M6.5 18.5a6.5 6.5 0 0 1 11 0" /></>,
   };
   return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
@@ -71,9 +75,14 @@ export default function AdminFrame({ admin, counts, children }: { admin: { fullN
       items: [
         { href: "/admin/settings", label: "กองทุนและการชำระเงิน", icon: "fund", match: (path) => path === "/admin/settings" },
         { href: "/admin/settings/students", label: "รายชื่อนิสิตผู้รับทุน", icon: "students", match: (path) => path === "/admin/settings/students" },
-        { href: "/admin/settings/certificate", label: "ใบอนุโมทนาบัตรและอีเมล", icon: "certificate", match: (path) => path === "/admin/settings/certificate" },
+        { href: "/admin/settings/certificate", label: "ใบอนุโมทนาบัตรและอีเมล", icon: "certificate", match: (path) => path === "/admin/settings/certificate" || path === "/admin/settings/certificate/design" },
         { href: "/admin/settings/users", label: "ผู้ใช้งานระบบ", icon: "users", match: (path) => path === "/admin/settings/users" },
+        { href: "/admin/audit", label: "ประวัติการใช้งานระบบ", icon: "audit", match: (path) => path === "/admin/audit" },
       ],
+    },
+    {
+      title: "บัญชี",
+      items: [{ href: "/admin/account", label: "บัญชีของฉัน", icon: "account", match: (path) => path === "/admin/account" }],
     },
   ];
   const groups = allGroups.filter((group) => !group.adminOnly || admin.role === "ADMIN");
@@ -145,10 +154,11 @@ export default function AdminFrame({ admin, counts, children }: { admin: { fullN
             <strong>MED UP <em>e-Donation</em></strong>
             <span>ระบบจัดการทุนการศึกษา</span>
           </div>
-          <div className="admin-topbar-user">
-            <span className="admin-avatar" aria-hidden="true">{admin.fullName.trim().charAt(0) || "A"}</span>
+          <Link href="/admin/account" className="admin-topbar-user" title="บัญชีของฉัน" aria-label={`บัญชีของฉัน: ${admin.fullName} (${ROLE_LABELS[admin.role]})`}>
+            <span className="admin-avatar" aria-hidden="true">{nameInitial(admin.fullName)}</span>
             <span className="admin-user-text"><strong>{admin.fullName}</strong><small>{admin.email}</small></span>
-          </div>
+            <span className={`admin-role-badge admin-role-${admin.role.toLowerCase()} admin-topbar-role`}>{ROLE_LABELS[admin.role]}</span>
+          </Link>
         </header>
         <div id="admin-content" className="admin-content" tabIndex={-1}>{children}</div>
         <footer className="admin-footer">

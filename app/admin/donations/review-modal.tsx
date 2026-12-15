@@ -1,13 +1,14 @@
 "use client";
 
 import { App, Modal } from "antd";
+import Link from "next/link";
 import { createContext, useContext, useState } from "react";
 import type { ReactNode } from "react";
 import { useConfirm } from "@/app/components/feedback";
 import { useExportDownload, type ExportFormat } from "./export-selection";
-import { approveRdSubmission, approveSlip, rejectSlip, sendDonorEmail } from "./actions";
+import { approveRdSubmission, approveSlip, rejectSlip } from "./actions";
 import { TaxIdReveal } from "./[id]/review-panel";
-import MailtoButton from "./mailto-button";
+import EmailDialog from "./email-dialog";
 import type { ReviewItem } from "./review-item";
 import { STEP_PAYMENT, STEP_RD } from "./steps";
 
@@ -102,12 +103,6 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     if (result?.status === "success") setStage("rd-done");
   }
 
-  async function sendEmail(kind: "certificate" | "rd") {
-    if (!item) return;
-    const result = await run(kind, sendDonorEmail, { donationId: item.donationId, kind });
-    if (result?.status === "success") markDone(kind);
-  }
-
   const { exportAndDownload, pending: exporting } = useExportDownload();
   async function exportFile(format: ExportFormat) {
     if (!item) return;
@@ -128,7 +123,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   if (item && stage === "review" && item.status === "PENDING_SLIP_CHECK") {
     title = `ตรวจสลิป · ${item.referenceNo}`;
     body = (
-      <ReviewLayout item={item}>
+      <ReviewLayout item={item} onOpenDetail={() => setItem(null)}>
         <div className="admin-review-tabs" role="group" aria-label="ผลการตรวจ">
           <button type="button" aria-pressed={mode === "approve"} onClick={() => setMode("approve")}>{STEP_PAYMENT}</button>
           <button type="button" aria-pressed={mode === "reject"} onClick={() => setMode("reject")}>ไม่อนุมัติ</button>
@@ -158,7 +153,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   } else if (item && stage === "review" && item.status === "WAITING_TREASURY_RD") {
     title = `${STEP_RD} · ${item.referenceNo}`;
     body = (
-      <ReviewLayout item={item}>
+      <ReviewLayout item={item} onOpenDetail={() => setItem(null)}>
         <p className="admin-review-note admin-review-lead">
           {item.needTaxDeduction
             ? "หลังกองคลังยืนยันและนำชื่อกับเลขผู้เสียภาษีกรอกลงระบบ e-Donation ของกรมสรรพากรแล้ว ให้กดยืนยัน"
@@ -190,10 +185,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
         <ul className="rv-actions">
           <li>
             <div><strong>ส่งใบอนุโมทนาบัตรทางอีเมล</strong><span>{item.email ?? "ผู้บริจาคไม่ได้ระบุอีเมล — ดาวน์โหลด PDF แล้วส่งทางช่องทางอื่น"}</span></div>
-            <span className="rv-email-buttons">
-              <button type="button" className="admin-button admin-button-small" disabled={!item.email || !!busy} onClick={() => sendEmail("certificate")}>{busy === "certificate" ? "กำลังส่ง…" : done.has("certificate") ? "ส่งแล้ว ✓ ส่งอีกครั้ง" : "ส่งอีเมล"}</button>
-              {item.email && <MailtoButton donationId={item.donationId} kind="certificate" onSent={() => markDone("certificate")} />}
-            </span>
+            <EmailDialog donationId={item.donationId} kind="certificate" label={done.has("certificate") ? "ส่งแล้ว ✓ ส่งอีกครั้ง" : "ส่งอีเมล"} disabled={!item.email || !!busy} onSent={() => markDone("certificate")} />
           </li>
           <li>
             <div><strong>ดาวน์โหลดใบอนุโมทนาบัตร (PDF)</strong><span>ดาวน์โหลดซ้ำได้ตลอดจากหน้ารายการบริจาค</span></div>
@@ -221,10 +213,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
               <strong>ส่งข้อความยืนยันถึงผู้บริจาค</strong>
               <span>{!item.needTaxDeduction ? "ไม่ต้องส่ง — ผู้บริจาคไม่ประสงค์ลดหย่อนภาษี" : item.email ? `แจ้งว่านำส่งข้อมูล e-Donation แล้ว ไปที่ ${item.email}` : "ผู้บริจาคไม่ได้ระบุอีเมล — แจ้งทางโทรศัพท์ " + item.phone}</span>
             </div>
-            <span className="rv-email-buttons">
-              <button type="button" className="admin-button admin-button-small" disabled={!canEmail || !!busy} onClick={() => sendEmail("rd")}>{busy === "rd" ? "กำลังส่ง…" : done.has("rd") ? "ส่งแล้ว ✓ ส่งอีกครั้ง" : "ส่งข้อความยืนยัน"}</button>
-              {canEmail && <MailtoButton donationId={item.donationId} kind="rd" onSent={() => markDone("rd")} />}
-            </span>
+            <EmailDialog donationId={item.donationId} kind="rd" label={done.has("rd") ? "ส่งแล้ว ✓ ส่งอีกครั้ง" : "ส่งข้อความยืนยัน"} disabled={!canEmail || !!busy} onSent={() => markDone("rd")} />
           </li>
         </ul>
       </div>
@@ -252,7 +241,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
 }
 
 /** Slip on the left, the facts to compare on the right, then the step's form. */
-function ReviewLayout({ item, children }: { item: ReviewItem; children: ReactNode }) {
+function ReviewLayout({ item, onOpenDetail, children }: { item: ReviewItem; onOpenDetail: () => void; children: ReactNode }) {
   const slipUrl = `/admin/slips/${item.donationId}`;
   const rows: [string, ReactNode, boolean?][] = [
     ["จำนวนเงิน", `${item.amount} บาท`, true],
@@ -274,7 +263,7 @@ function ReviewLayout({ item, children }: { item: ReviewItem; children: ReactNod
       <figure className="rv-slip">
         {/* eslint-disable-next-line @next/next/no-img-element -- private, authenticated image; must not go through the image optimizer cache */}
         <img src={slipUrl} alt={`สลิปโอนเงินของรายการ ${item.referenceNo}`} />
-        <figcaption><a href={slipUrl} target="_blank" rel="noopener noreferrer" className="admin-inline-link">เปิดภาพเต็ม ↗</a> · <a href={`/admin/donations/${item.donationId}`} className="admin-inline-link">หน้ารายละเอียด</a></figcaption>
+        <figcaption><a href={slipUrl} target="_blank" rel="noopener noreferrer" className="admin-inline-link">เปิดภาพเต็ม ↗</a> · <Link href={`/admin/donations/${item.donationId}`} className="admin-inline-link" onClick={onOpenDetail}>หน้ารายละเอียด</Link></figcaption>
       </figure>
       <div className="rv-side">
         {item.possibleDuplicate && <p className="admin-warning" role="note"><strong>ตรวจสอบเป็นพิเศษ: สลิปอาจซ้ำกับรายการอื่น</strong> ดูรายการที่ตรงกันในหน้ารายละเอียด</p>}

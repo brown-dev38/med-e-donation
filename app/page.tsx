@@ -24,7 +24,7 @@ async function DonateContent({ searchParams }: { searchParams: PageProps<"/">["s
       orderBy: { fundId: "asc" },
       select: { fundCode: true, fundNameTh: true, fundDescription: true, requiresStudentName: true, paymentMode: true, bankName: true, bankCode: true, bankAccountNo: true, bankAccountName: true, qrType: true, promptpayId: true },
     }),
-    prisma.scholarshipStudent.findMany({ where: { isActive: true }, orderBy: { fullName: "asc" }, select: { fullName: true, studentCode: true, yearLevel: true } }),
+    prisma.scholarshipStudent.findMany({ where: { isActive: true }, orderBy: [{ program: { sort: "asc", nulls: "last" } }, { yearLevel: "asc" }, { fullName: "asc" }], select: { fullName: true, studentCode: true, yearLevel: true, program: true } }),
     getSharedAccount(),
   ]);
   if (funds.length === 0) {

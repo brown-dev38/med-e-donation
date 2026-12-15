@@ -19,7 +19,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/admin/export
   try {
     const batch = await loadExportBatch(batchId);
     if (!batch) return new Response("Not found", { status: 404 });
-    file = { ...(format === "pdf" ? await buildExportPdf(batch) : await buildExportWorkbook(batch)), batch: batch.batch };
+    file = { ...(format === "pdf" ? await buildExportPdf(batch) : await buildExportWorkbook(batch)), batch: batch.batch, unreadable: batch.unreadable };
   } catch (error) {
     console.error("Export file build failed", error instanceof Error ? error.message : "unknown error");
     return new Response("Could not build the file", { status: 500 });
@@ -28,7 +28,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/admin/export
   await prisma.auditLog.create({
     data: {
       userId: admin.userId, action: format === "pdf" ? "DOWNLOAD_PDF_EDONATION" : "DOWNLOAD_EXCEL_EDONATION", targetTable: "edonation_export_batches", targetId: String(batchId),
-      details: { batchNo: file.batch.batchNo, records: file.batch.totalRecords },
+      details: { batchNo: file.batch.batchNo, records: file.batch.totalRecords, ...(file.unreadable > 0 && { unreadableTaxIds: file.unreadable }) },
       ipAddress: (request.headers.get("x-forwarded-for")?.split(",")[0] ?? "").trim().slice(0, 45) || null,
     },
   });
@@ -37,6 +37,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/admin/export
       "Content-Type": TYPES[format],
       "Content-Disposition": `attachment; filename="${file.fileName}"`,
       "Cache-Control": "private, no-store",
+      "X-Unreadable-Tax-Ids": String(file.unreadable), // the list page warns staff about these
       "X-Content-Type-Options": "nosniff",
     },
   });

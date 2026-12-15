@@ -45,7 +45,7 @@ test("anonymous users cannot view the admin dashboard", async ({ page }) => {
 test("valid credentials create a protected session and logout revokes it", async ({ page, context }) => {
   await signIn(page);
   await expect(page).toHaveURL(/\/admin$/);
-  await expect(page.getByRole("heading", { name: "เข้าสู่ระบบสำเร็จ" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^สวัสดี/ })).toBeVisible();
   const session = (await context.cookies()).find(cookie => cookie.name === "medup_admin_session");
   expect(session?.httpOnly).toBe(true);
   expect(session?.sameSite).toBe("Lax");
@@ -95,7 +95,7 @@ test("employees can sign in for daily work", async ({ page }) => {
   await prisma.adminUser.update({ where: { userId }, data: { role: "EMPLOYEE" } });
   await signIn(page);
   await expect(page).toHaveURL(/\/admin$/);
-  await expect(page.locator(".admin-role")).toHaveText("เจ้าหน้าที่");
+  await expect(page.locator(".admin-topbar-role")).toHaveText("เจ้าหน้าที่");
   await page.goto("/admin/settings/users");
   await expect(page).toHaveURL(/\/admin$/);
 });

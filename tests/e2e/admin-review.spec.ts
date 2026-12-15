@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { createDatabaseClient } from "../../lib/database";
@@ -44,16 +44,6 @@ async function createDonation(suffix: string, taxId: string, email: string | nul
   return donation;
 }
 
-/** Deletes development outbox messages addressed to the test donor. */
-async function removeOutboxMail(recipient: string) {
-  const outbox = path.join(storageRoot, "outbox");
-  const files = await readdir(outbox).catch(() => [] as string[]);
-  for (const file of files) {
-    const content = await readFile(path.join(outbox, file), "utf8").catch(() => "");
-    if (content.includes(recipient)) await rm(path.join(outbox, file), { force: true });
-  }
-}
-
 async function signIn(page: Page) {
   await page.goto("/login");
   await page.getByLabel("อีเมลผู้ดูแลระบบ").fill(email);
@@ -78,7 +68,6 @@ test.afterAll(async () => {
   await prisma.edonationExportBatch.deleteMany({ where: { batchId: { in: [...new Set(items.map((item) => item.batchId))] } } }); // items cascade
   const certificates = await prisma.acknowledgementCertificate.findMany({ where: { donationId: { in: donationIds } }, select: { pdfFilePath: true } });
   for (const certificate of certificates) if (certificate.pdfFilePath) await rm(path.join(storageRoot, certificate.pdfFilePath), { force: true });
-  await removeOutboxMail("review-e2e@example.test");
   await prisma.acknowledgementCertificate.deleteMany({ where: { donationId: { in: donationIds } } });
   await prisma.adminNotification.deleteMany({ where: { donationId: { in: donationIds } } });
   await prisma.auditLog.deleteMany({ where: { userId } });
@@ -135,8 +124,30 @@ test("staff confirm a payment in the modal, then email, download and export from
   expect(saved.certificate?.pdfFilePath).toMatch(/^certificates\/\d{4}\/MEDUP-\d{2}-\d{4,}\.pdf$/);
   await page.screenshot({ path: "test-results/admin-paid-popup.png" });
 
+  // Copy-and-send: each part can be copied (the admin setting is "ส่งเอง").
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"));
   await modal.getByRole("button", { name: "ส่งอีเมล", exact: true }).click();
-  await expectToast(page, "ส่งอีเมลถึง review-e2e@example.test แล้ว");
+  const mail = page.locator(".em-modal");
+  await expect(mail.getByRole("radio")).toHaveCount(0);
+  await mail.getByRole("button", { name: "คัดลอกผู้รับ" }).click();
+  await expect.poll(clipboard).toBe("review-e2e@example.test");
+  await mail.getByRole("button", { name: "คัดลอกหัวเรื่อง" }).click();
+  await expect.poll(clipboard).toBe(await mail.getByLabel("หัวเรื่อง", { exact: true }).inputValue());
+  await mail.getByRole("button", { name: "คัดลอกเนื้อหา" }).click();
+  const body = await mail.getByLabel("เนื้อหา", { exact: true }).inputValue();
+  expect(body).toContain("ผู้ทดสอบ approve");
+  expect(body).not.toMatch(/\{\w+\}/); // every template variable is filled in
+  await expect.poll(clipboard).toBe(body);
+  // Plain HTTP has no Clipboard API: the field itself is copied instead.
+  await page.evaluate(() => Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: () => Promise.reject(new Error("blocked")) }));
+  await mail.getByRole("button", { name: "คัดลอกหัวเรื่อง" }).click();
+  await expect.poll(clipboard).toBe(await mail.getByLabel("หัวเรื่อง", { exact: true }).inputValue());
+  await page.screenshot({ path: "test-results/admin-email-dialog.png" });
+  expect((await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId }, include: { certificate: true } })).certificate?.emailSentStatus).toBe("PENDING");
+  await mail.getByRole("button", { name: "บันทึกว่าส่งแล้ว" }).click();
+  await expectToast(page, "บันทึกว่าส่งอีเมลแล้ว");
+  await expect(mail).toBeHidden();
   await expect(modal.getByRole("button", { name: /ส่งแล้ว/ })).toBeVisible();
   saved = await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId }, include: { certificate: true } });
   expect(saved.certificate?.emailSentStatus).toBe("SENT");
@@ -153,7 +164,7 @@ test("staff confirm a payment in the modal, then email, download and export from
   expect((await excelDownload).suggestedFilename()).toMatch(/^e-donation-EXP-\d{6}-\d{2,}\.xlsx$/);
   await expect.poll(async () => (await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId } })).edonationExportStatus).toBe("EXPORTED");
   const actions = (await prisma.auditLog.findMany({ where: { targetId: donation.donationId } })).map((log) => log.action).sort();
-  expect(actions).toEqual(["APPROVE_SLIP", "DOWNLOAD_CERTIFICATE", "SEND_CERTIFICATE_EMAIL", "VIEW_TAX_ID"]);
+  expect(actions).toEqual(["APPROVE_SLIP", "DOWNLOAD_CERTIFICATE", "SEND_CERTIFICATE_EMAIL_MANUAL", "VIEW_TAX_ID"]);
   await modal.locator(".ant-modal-footer").getByRole("button", { name: "ปิด" }).click();
   await expect(modal).toBeHidden();
 
@@ -170,13 +181,36 @@ test("staff confirm a payment in the modal, then email, download and export from
   await expect(modal.getByText("ยืนยันนำส่งสรรพากรเรียบร้อย")).toBeVisible({ timeout: 30_000 });
   expect((await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId } })).rdConfirmEmailSentAt).toBeNull();
   await modal.getByRole("button", { name: "ส่งข้อความยืนยัน" }).click();
-  await expectToast(page, "ส่งอีเมลถึง review-e2e@example.test แล้ว");
+  await expect(mail.getByText("อีเมลนี้ไม่ต้องแนบไฟล์")).toBeVisible();
+  await mail.getByRole("button", { name: "บันทึกว่าส่งแล้ว" }).click();
+  await expectToast(page, "บันทึกว่าส่งอีเมลแล้ว");
   await expect(modal.getByRole("button", { name: /ส่งแล้ว/ })).toBeVisible();
   const completed = await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId } });
   expect(completed.verificationStatus).toBe("COMPLETED_RD");
   expect(completed.rdSubmittedBy).toBe(userId);
   expect(completed.rdConfirmEmailSentAt).not.toBeNull();
   await page.screenshot({ path: "test-results/admin-rd-popup.png" });
+
+  // Shortcut in the list: both emails are there, with different text, and the certificate can be viewed first.
+  await modal.locator(".ant-modal-footer").getByRole("button", { name: "ปิด" }).click();
+  await page.goto(`/admin/donations?status=COMPLETED_RD&q=${encodeURIComponent(donation.referenceNo)}`);
+  await expect(page.getByText("ยืนยันสรรพากร: ส่งอีเมลแล้ว")).toBeVisible();
+  await page.screenshot({ path: "test-results/admin-list-mail.png" });
+  await page.getByRole("button", { name: `ส่งอีเมล ${donation.referenceNo}` }).click();
+  await expect(mail.getByText("อีเมลฉบับที่ 2 · ยืนยันนำส่งสรรพากร")).toBeVisible();
+  await expect(mail.getByLabel("เนื้อหา", { exact: true })).toHaveValue(/ได้นำส่งข้อมูลการบริจาค/);
+  const rdBody = await mail.getByLabel("เนื้อหา", { exact: true }).inputValue();
+  await mail.getByRole("radio", { name: /ฉบับที่ 1/ }).click(); // switches once the text has loaded
+  await expect(mail.getByText("อีเมลฉบับที่ 1 · ใบอนุโมทนาบัตร")).toBeVisible();
+  await expect(mail.getByLabel("เนื้อหา", { exact: true })).toHaveValue(body);
+  expect(rdBody).not.toBe(body);
+  const viewer = mail.getByRole("link", { name: "ดู PDF" });
+  await expect(viewer).toHaveAttribute("target", "_blank");
+  const viewed = await page.request.get((await viewer.getAttribute("href"))!);
+  expect(viewed.headers()["content-type"]).toBe("application/pdf");
+  expect(viewed.headers()["content-disposition"]).toContain("inline");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: "test-results/admin-email-shortcut.png" });
 });
 
 test("a donor without email: the pop-up offers the PDF download instead of email", async ({ page }) => {
@@ -258,4 +292,70 @@ test("employees do not see the delete button", async ({ page }) => {
   } finally {
     await prisma.adminUser.update({ where: { userId }, data: { role: "ADMIN" } });
   }
+});
+
+test("the detail opens in a modal from the list, and as a full page on a direct link", async ({ page }) => {
+  const donation = await createDonation("detail", taxIdWithCheckDigit("310050011111"));
+  await signIn(page);
+  const listUrl = `/admin/donations?q=${encodeURIComponent(donation.referenceNo)}`;
+  await page.goto(listUrl);
+  await page.getByRole("link", { name: `เปิดรายการ ${donation.referenceNo}` }).click();
+
+  // Opened from the list: a modal over the list, with a shareable URL.
+  const modal = page.getByRole("dialog", { name: "รายละเอียดรายการบริจาค" });
+  await expect(modal.getByRole("heading", { name: donation.referenceNo, level: 1 })).toBeVisible({ timeout: 20_000 });
+  await expect(modal.getByAltText(`สลิปโอนเงินของรายการ ${donation.referenceNo}`)).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/admin/donations/${donation.donationId}$`));
+  await expect(page.getByRole("heading", { name: "ตรวจสอบรายการบริจาค", level: 1 })).toBeAttached(); // the list stays underneath
+  await expect(modal.getByRole("button", { name: /^ส่งออก/ })).toHaveCount(0); // payment not confirmed yet
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: "test-results/admin-detail-modal.png" });
+
+  // Closing returns to the same filtered list.
+  await modal.getByRole("button", { name: "ปิด", exact: true }).click();
+  await expect(modal).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`q=${donation.referenceNo}`));
+
+  // Opening again after closing works (a remembered "closed" state once left only the URL changing).
+  for (let round = 0; round < 2; round++) {
+    await page.getByRole("link", { name: `เปิดรายการ ${donation.referenceNo}` }).click();
+    const heading = modal.getByRole("heading", { name: donation.referenceNo, level: 1 });
+    await expect(heading).toBeVisible();
+    await heading.click(); // Escape reaches the modal once focus is inside it (Ant Design moves it there after opening)
+    await page.keyboard.press("Escape");
+    await expect(modal).toBeHidden();
+  }
+  await page.getByRole("link", { name: donation.referenceNo, exact: true }).click(); // the reference number opens it too
+  await expect(modal.getByRole("heading", { name: donation.referenceNo, level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(modal).toBeHidden();
+
+  // A direct link (or refresh) renders the full page, no modal.
+  await page.goto(`/admin/donations/${donation.donationId}`);
+  await expect(page.getByRole("heading", { name: donation.referenceNo, level: 1 })).toBeVisible();
+  await expect(page.getByRole("link", { name: "← กลับรายการบริจาค" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("the detail modal exports a confirmed donation for the finance office", async ({ page }) => {
+  const donation = await createDonation("detail-export", taxIdWithCheckDigit("310050022222"));
+  await prisma.donation.update({ where: { donationId: donation.donationId }, data: { verificationStatus: "WAITING_TREASURY_RD" } });
+  await signIn(page);
+  await page.goto(`/admin/donations?status=WAITING_TREASURY_RD&q=${encodeURIComponent(donation.referenceNo)}`);
+  await page.getByRole("link", { name: `เปิดรายการ ${donation.referenceNo}` }).click();
+
+  const modal = page.getByRole("dialog", { name: "รายละเอียดรายการบริจาค" });
+  await expect(modal.getByRole("heading", { name: donation.referenceNo, level: 1 })).toBeVisible({ timeout: 20_000 });
+  await expect(modal.getByRole("row", { name: /ส่งออก Excel ยังไม่ส่งออก/ })).toBeVisible();
+
+  const download = page.waitForEvent("download");
+  await modal.getByRole("button", { name: "ส่งออก PDF" }).click();
+  await confirmModal(page, "ส่งออก PDF");
+  expect((await download).suggestedFilename()).toMatch(/^e-donation-EXP-\d{6}-\d{2,}\.pdf$/);
+  await expectToast(page, /ส่งออกชุด EXP-\d{6}-\d{2,} \(1 รายการ\) แล้ว/);
+  await expect.poll(async () => (await prisma.donation.findUniqueOrThrow({ where: { donationId: donation.donationId } })).edonationExportStatus).toBe("EXPORTED");
+  // The modal stays open and shows the new state.
+  await expect(modal.getByRole("row", { name: /ส่งออก Excel ส่งออกแล้ว/ })).toBeVisible();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: "test-results/admin-detail-export.png" });
 });

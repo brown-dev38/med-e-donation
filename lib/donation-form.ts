@@ -71,7 +71,7 @@ export const emptyDonationFields = (): DonationFields => ({
   transferDate: "",
   transferTime: "",
   needTaxDeduction: true,
-  pdpaConsent: false,
+  pdpaConsent: true, // pre-ticked by request; donors can still untick it, and submitting then shows the consent error
 });
 
 const collapse = (value: string) => value.replace(/\s+/g, " ").trim();

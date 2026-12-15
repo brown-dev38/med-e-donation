@@ -1,4 +1,5 @@
 import "server-only";
+import { DEFAULT_CERTIFICATE_DESIGN, type CertificateDesign, type FrameStyle } from "./certificate-design";
 import { prisma } from "./prisma";
 
 export const DEFAULT_CERTIFICATE_SETTINGS = {
@@ -18,7 +19,7 @@ export const DEFAULT_CERTIFICATE_SETTINGS = {
     "เรียน {donor_name}\n\nคณะแพทยศาสตร์ มหาวิทยาลัยพะเยา ได้นำส่งข้อมูลการบริจาคของท่านจำนวน {amount} บาท (ใบอนุโมทนาบัตรเลขที่ {document_no}) เข้าสู่ระบบ e-Donation ของกรมสรรพากรเรียบร้อยแล้ว\n\nท่านสามารถตรวจสอบรายการลดหย่อนภาษีได้ที่ระบบ My Tax Account ของกรมสรรพากร หากข้อมูลไม่ถูกต้อง กรุณาติดต่อเจ้าหน้าที่พร้อมแจ้งเลขอ้างอิง {reference_no}\n\nขอแสดงความนับถือ\nกองทุนทุนการศึกษา คณะแพทยศาสตร์ มหาวิทยาลัยพะเยา\nโทร 054-466-666 · medfund@up.ac.th",
 };
 
-export type CertificateSettings = typeof DEFAULT_CERTIFICATE_SETTINGS & { signatureImagePath: string | null };
+export type CertificateSettings = typeof DEFAULT_CERTIFICATE_SETTINGS & CertificateDesign & { signatureImagePath: string | null; backgroundImagePath: string | null; emailAutoSend: boolean };
 
 /** Saved settings, or the defaults until an admin saves the settings page. */
 export async function getCertificateSettings(): Promise<CertificateSettings> {
@@ -26,5 +27,6 @@ export async function getCertificateSettings(): Promise<CertificateSettings> {
     where: { settingId: 1 },
     omit: { settingId: true, updatedBy: true, updatedAt: true },
   });
-  return row ?? { ...DEFAULT_CERTIFICATE_SETTINGS, signatureImagePath: null };
+  if (!row) return { ...DEFAULT_CERTIFICATE_SETTINGS, ...DEFAULT_CERTIFICATE_DESIGN, signatureImagePath: null, backgroundImagePath: null, emailAutoSend: false };
+  return { ...row, frameStyle: row.frameStyle as FrameStyle }; // only written through parseDesign
 }

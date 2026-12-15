@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { cache } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { prisma } from "./prisma";
@@ -14,10 +14,16 @@ const INVALID_CREDENTIALS = "อีเมลหรือรหัสผ่าน
 const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
 const dummyHash = `scrypt:32768:8:3:${"0".repeat(32)}:${"0".repeat(128)}`;
 
+/** The client IP for the audit log (first X-Forwarded-For entry), if known. */
+async function requestIp() {
+  return ((await headers()).get("x-forwarded-for")?.split(",")[0] ?? "").trim().slice(0, 45) || null;
+}
+
 export async function authenticateAdmin(email: string, password: string) {
   const user = await prisma.adminUser.findUnique({ where: { email } });
   const validPassword = await verifyPassword(password, user?.passwordHash ?? dummyHash);
   const now = new Date();
+  const ipAddress = await requestIp();
   if (!user || !user.isActive || (user.lockedUntil && user.lockedUntil > now)) {
     return { error: INVALID_CREDENTIALS };
   }
@@ -36,7 +42,7 @@ export async function authenticateAdmin(email: string, password: string) {
       if (failed.failedLoginAttempts >= 5) {
         await tx.adminUser.update({ where: { userId: user.userId }, data: { lockedUntil: new Date(now.getTime() + LOCK_MS) } });
       }
-      await tx.auditLog.create({ data: { userId: user.userId, action: "ADMIN_LOGIN_FAILED", targetTable: "admin_users", targetId: String(user.userId) } });
+      await tx.auditLog.create({ data: { userId: user.userId, action: "ADMIN_LOGIN_FAILED", targetTable: "admin_users", targetId: String(user.userId), ipAddress } });
     });
     return { error: INVALID_CREDENTIALS };
   }
@@ -52,7 +58,7 @@ export async function authenticateAdmin(email: string, password: string) {
     await tx.adminSession.deleteMany({ where: { expiresAt: { lte: now } } });
     await tx.adminSession.create({ data: { tokenHash: tokenHash(token), userId: user.userId, expiresAt } });
     await tx.adminUser.update({ where: { userId: user.userId }, data: { lastLoginAt: now, failedLoginAttempts: 0, lastFailedLoginAt: null, lockedUntil: null } });
-    await tx.auditLog.create({ data: { userId: user.userId, action: "ADMIN_LOGIN", targetTable: "admin_users", targetId: String(user.userId) } });
+    await tx.auditLog.create({ data: { userId: user.userId, action: "ADMIN_LOGIN", targetTable: "admin_users", targetId: String(user.userId), ipAddress } });
   });
   cookieStore.set(COOKIE_NAME, token, {
     httpOnly: true,
@@ -96,14 +102,22 @@ export async function requireAdmin() {
   return staff;
 }
 
+/** Matches the user's sessions on other browsers/devices (all but the one making this request). */
+export async function otherSessionsWhere(userId: number) {
+  const token = (await cookies()).get(COOKIE_NAME)?.value;
+  const current = token && /^[a-f0-9]{64}$/.test(token) ? tokenHash(token) : "";
+  return { userId, tokenHash: { not: current } };
+}
+
 export async function deleteAdminSession() {
   const cookieStore = await cookies();
   const token = cookieStore.get(COOKIE_NAME)?.value;
   if (token && /^[a-f0-9]{64}$/.test(token)) {
+    const ipAddress = await requestIp();
     await prisma.$transaction(async (tx) => {
       const session = await tx.adminSession.findUnique({ where: { tokenHash: tokenHash(token) } });
       await tx.adminSession.deleteMany({ where: { tokenHash: tokenHash(token) } });
-      if (session) await tx.auditLog.create({ data: { userId: session.userId, action: "ADMIN_LOGOUT", targetTable: "admin_users", targetId: String(session.userId) } });
+      if (session) await tx.auditLog.create({ data: { userId: session.userId, action: "ADMIN_LOGOUT", targetTable: "admin_users", targetId: String(session.userId), ipAddress } });
     });
   }
   cookieStore.delete(COOKIE_NAME);

@@ -107,11 +107,34 @@ export async function sendRdConfirmationEmail(donationId: string): Promise<Email
   }
 }
 
-export type EmailDraft = { to: string; subject: string; body: string; attachmentName: string | null };
+export type EmailDraft = {
+  to: string;
+  subject: string;
+  body: string;
+  attachmentName: string | null;
+  /** The admin chose automatic sending in the settings. */
+  autoEnabled: boolean;
+  /** When this email was last recorded as sent, and how ("unknown" when the audit log has no entry). */
+  lastSent: { at: string; by: "auto" | "manual" | "unknown" } | null;
+};
+
+async function lastSent(donation: LoadedDonation, kind: "certificate" | "rd"): Promise<EmailDraft["lastSent"]> {
+  const at = kind === "certificate" ? (donation.certificate?.emailSentStatus === "SENT" ? donation.certificate.emailSentAt : null) : donation.rdConfirmEmailSentAt;
+  if (!at) return null;
+  const action = kind === "certificate" ? "SEND_CERTIFICATE_EMAIL" : "SEND_RD_EMAIL";
+  const logs = await prisma.auditLog.findMany({
+    where: { targetTable: "donations", targetId: donation.donationId, action: { in: [action, `${action}_MANUAL`] } },
+    orderBy: { logId: "desc" },
+    take: 10,
+    select: { action: true, details: true },
+  });
+  const log = logs.find((entry) => entry.action !== action || (entry.details as { ok?: boolean } | null)?.ok !== false);
+  return { at: at.toLocaleString("th-TH", { timeZone: "Asia/Bangkok", dateStyle: "medium", timeStyle: "short" }), by: !log ? "unknown" : log.action === action ? "auto" : "manual" };
+}
 
 /**
- * The same email as the SMTP send, for staff to open in their own mail program (mailto:).
- * mailto: cannot carry attachments, so the certificate PDF is downloaded separately and attached by hand.
+ * The same email the server would send, for staff to copy into their own mail app. The certificate PDF is
+ * downloaded separately and attached by hand. `autoEnabled`: whether the server may send it instead.
  */
 export async function emailDraft(donationId: string, kind: "certificate" | "rd"): Promise<EmailDraft | { error: string }> {
   const donation = await loadDonation(donationId);
@@ -119,12 +142,13 @@ export async function emailDraft(donationId: string, kind: "certificate" | "rd")
   if (!donation.certificate) return { error: "ยังไม่ได้ออกใบอนุโมทนาบัตร" };
   const settings = await getCertificateSettings();
   const values = templateValues(donation);
+  const shared = { to: donation.email, autoEnabled: settings.emailAutoSend, lastSent: await lastSent(donation, kind) };
   return kind === "certificate"
-    ? { to: donation.email, subject: fillTemplate(settings.certificateEmailSubject, values), body: fillTemplate(settings.certificateEmailBody, values), attachmentName: pdfFileName(donation.certificate.documentNo) }
-    : { to: donation.email, subject: fillTemplate(settings.rdEmailSubject, values), body: fillTemplate(settings.rdEmailBody, values), attachmentName: null };
+    ? { ...shared, subject: fillTemplate(settings.certificateEmailSubject, values), body: fillTemplate(settings.certificateEmailBody, values), attachmentName: pdfFileName(donation.certificate.documentNo) }
+    : { ...shared, subject: fillTemplate(settings.rdEmailSubject, values), body: fillTemplate(settings.rdEmailBody, values), attachmentName: null };
 }
 
-/** Records an email that staff sent from their own mail program. */
+/** Records an email that staff sent themselves. */
 export async function markEmailSentManually(donationId: string, kind: "certificate" | "rd") {
   const now = new Date();
   if (kind === "certificate") await prisma.acknowledgementCertificate.update({ where: { donationId }, data: { emailSentStatus: "SENT", emailSentAt: now } });

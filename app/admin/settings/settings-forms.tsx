@@ -1,9 +1,10 @@
 "use client";
 
-import { startTransition, useActionState } from "react";
+import { Modal } from "antd";
+import { startTransition, useActionState, useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useConfirmedAction, useResultToast } from "@/app/components/feedback";
-import { addStudents, saveCertificateSettings, updateStudent, type SettingsState } from "./actions";
+import { addStudents, editStudent, saveCertificateSettings, updateStudent, type SettingsState } from "./actions";
 
 /**
  * Submits without React's automatic form reset, so a validation error does not wipe what the
@@ -27,9 +28,9 @@ export function AddStudentsForm() {
   const [state, action, pending] = useActionState(addStudents, null);
   return (
     <form action={action} className="admin-panel">
-      <div className="admin-panel-head"><h2>เพิ่มรายชื่อนิสิต</h2></div>
-      <label className="admin-field" htmlFor="students">หนึ่งบรรทัดต่อหนึ่งคน: ชื่อ–นามสกุล, รหัสนิสิต, ชั้นปี (รหัสและชั้นปีไม่บังคับ) วางจาก Excel ได้</label>
-      <textarea className="admin-input" id="students" name="students" rows={6} placeholder={"นายสมชาย ใจดี, 65000001, 3\nนางสาวสมหญิง รักเรียน, 66000002, 2"} />
+      <div className="admin-panel-head"><h2>พิมพ์หรือวางรายชื่อ</h2></div>
+      <label className="admin-field" htmlFor="students">หนึ่งบรรทัดต่อหนึ่งคน: รหัสนิสิต, ชื่อ–นามสกุล, ชั้นปี, หลักสูตร (บังคับเฉพาะชื่อ) วางจาก Excel ได้</label>
+      <textarea className="admin-input" id="students" name="students" rows={6} placeholder={"65000001, นายสมชาย ใจดี, 3, แพทยศาสตรบัณฑิต\n66000002, นางสาวสมหญิง รักเรียน, 2, แพทยศาสตรบัณฑิต"} />
       <Message state={state} />
       <button type="submit" className="admin-button" disabled={pending}>{pending ? "กำลังเพิ่ม…" : "เพิ่มรายชื่อ"}</button>
     </form>
@@ -39,7 +40,7 @@ export function AddStudentsForm() {
 export type CertificateSettingsForm = Record<
   "orgName" | "title" | "subtitle" | "bodyText" | "blessingText" | "footerNote" | "signerName" | "signerPosition" | "certificateEmailSubject" | "certificateEmailBody" | "rdEmailSubject" | "rdEmailBody",
   string
-> & { hasSignature: boolean };
+> & { hasSignature: boolean; emailAutoSend: boolean; mailDelivery: "smtp" | "outbox" | "none" };
 
 export function CertificateSettingsEditor({ settings, fields }: { settings: CertificateSettingsForm; fields: Record<string, string> }) {
   const [state, action, pending] = useActionState(saveCertificateSettings, null);
@@ -75,6 +76,17 @@ export function CertificateSettingsEditor({ settings, fields }: { settings: Cert
       </section>
       <section className="admin-panel">
         <div className="admin-panel-head"><h2>อีเมลถึงผู้บริจาค</h2></div>
+        <fieldset className="em-modes">
+          <legend className="admin-field">วิธีส่งอีเมล</legend>
+          <label className="em-mode">
+            <input type="radio" name="emailSendMode" value="manual" defaultChecked={!settings.emailAutoSend} />
+            <span><strong>ส่งเอง</strong><small>เจ้าหน้าที่คัดลอกข้อความและแนบ PDF ในอีเมลของตัวเอง แล้วบันทึกว่าส่งแล้ว</small></span>
+          </label>
+          <label className="em-mode">
+            <input type="radio" name="emailSendMode" value="auto" defaultChecked={settings.emailAutoSend} disabled={settings.mailDelivery === "none" && !settings.emailAutoSend} />
+            <span><strong>ส่งอัตโนมัติ</strong><small>เจ้าหน้าที่กดส่ง แล้วระบบส่งอีเมลพร้อม PDF ให้{settings.mailDelivery === "none" ? " — ต้องตั้งค่าเซิร์ฟเวอร์อีเมล (SMTP) ก่อน" : settings.mailDelivery === "outbox" ? " — ยังไม่ได้ตั้งค่า SMTP จึงเป็นโหมดทดสอบ ไม่ส่งออกจริง" : ""}</small></span>
+          </label>
+        </fieldset>
         <p className="admin-hint">ใช้ตัวแปรในวงเล็บปีกกาได้: {Object.entries(fields).map(([key, label]) => <code key={key} title={label}>{`{${key}}`}</code>)}</p>
         <h3 className="admin-subhead">ฉบับที่ 1 — ใบอนุโมทนาบัตร (แนบ PDF) ส่งจากหน้าต่างหลังยืนยันรับเงิน</h3>
         {text("certificateEmailSubject", "หัวเรื่องอีเมล")}
@@ -92,7 +104,46 @@ export function CertificateSettingsEditor({ settings, fields }: { settings: Cert
 }
 
 /** Show / hide / delete buttons for one student, each confirmed in a modal. */
-export function StudentRowActions({ studentId, fullName, isActive }: { studentId: number; fullName: string; isActive: boolean }) {
+export type StudentRow = { studentId: number; studentCode: string | null; fullName: string; yearLevel: number | null; program: string | null; isActive: boolean };
+
+function EditStudentModal({ student, programs, open, onClose }: { student: StudentRow; programs: string[]; open: boolean; onClose: () => void }) {
+  const [state, action, pending] = useActionState(editStudent, null);
+  useResultToast(state);
+  useEffect(() => { if (state?.status === "success") onClose(); }, [state, onClose]);
+  const id = (name: string) => `st-${student.studentId}-${name}`;
+  return (
+    <Modal open={open} onCancel={onClose} title={`แก้ไขข้อมูล ${student.fullName}`} footer={null} destroyOnHidden width={600} centered>
+      <form onSubmit={submitWithoutReset(action)} className="admin-modal-form">
+        <input type="hidden" name="studentId" value={student.studentId} />
+        <div className="admin-two">
+          <div className="admin-field-block"><label className="admin-field" htmlFor={id("code")}>รหัสนิสิต</label><input className="admin-input" id={id("code")} name="studentCode" defaultValue={student.studentCode ?? ""} maxLength={20} pattern="[A-Za-z0-9\-]*" autoComplete="off" /></div>
+          <div className="admin-field-block"><label className="admin-field" htmlFor={id("year")}>ชั้นปี</label>
+            <select className="admin-input" id={id("year")} name="yearLevel" defaultValue={student.yearLevel ?? ""}>
+              <option value="">ไม่ระบุ</option>
+              {[1, 2, 3, 4, 5, 6].map((year) => <option key={year} value={year}>ชั้นปีที่ {year}</option>)}
+            </select>
+          </div>
+        </div>
+        <div className="admin-field-block"><label className="admin-field" htmlFor={id("name")}>ชื่อ–นามสกุล</label><input className="admin-input" id={id("name")} name="fullName" defaultValue={student.fullName} required minLength={2} maxLength={255} autoComplete="off" /></div>
+        <div className="admin-field-block">
+          <label className="admin-field" htmlFor={id("program")}>หลักสูตร</label>
+          <input className="admin-input" id={id("program")} name="program" defaultValue={student.program ?? ""} maxLength={255} list={id("programs")} autoComplete="off" placeholder="เช่น แพทยศาสตรบัณฑิต" />
+          <datalist id={id("programs")}>{programs.map((program) => <option key={program} value={program} />)}</datalist>
+        </div>
+        <p className="admin-hint">รายการบริจาคที่ผ่านมาจะยังแสดงชื่อเดิมตามที่บันทึกไว้ตอนบริจาค</p>
+        <div className="admin-modal-actions">
+          <button type="button" className="admin-button admin-button-ghost" onClick={onClose}>ยกเลิก</button>
+          <button type="submit" className="admin-button" disabled={pending}>{pending ? "กำลังบันทึก…" : "บันทึก"}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function StudentRowActions({ student, programs }: { student: StudentRow; programs: string[] }) {
+  const { studentId, fullName, isActive } = student;
+  const [editing, setEditing] = useState(false);
+  const closeEdit = useCallback(() => setEditing(false), []);
   const { onSubmit, pending } = useConfirmedAction(updateStudent, (submitter) => {
     const op = submitter?.value;
     if (op === "delete") return { title: `ลบ ${fullName}?`, content: "รายชื่อนี้จะถูกลบออกจากระบบ และไม่สามารถกู้คืนได้", okText: "ลบ", danger: true };
@@ -101,10 +152,15 @@ export function StudentRowActions({ studentId, fullName, isActive }: { studentId
       : { title: `แสดง ${fullName}?`, content: "ผู้บริจาคจะเลือกนิสิตคนนี้จากฟอร์มบริจาคได้", okText: "แสดง" };
   });
   return (
-    <form onSubmit={onSubmit} className="admin-row-actions">
-      <input type="hidden" name="studentId" value={studentId} />
-      <button type="submit" name="op" value={isActive ? "deactivate" : "activate"} disabled={pending} className="admin-button admin-button-small admin-button-ghost" aria-label={`${isActive ? "ซ่อน" : "แสดง"} ${fullName}`}>{isActive ? "ซ่อน" : "แสดง"}</button>
-      <button type="submit" name="op" value="delete" disabled={pending} className="admin-button admin-button-small admin-button-ghost admin-danger-text" aria-label={`ลบ ${fullName}`}>ลบ</button>
-    </form>
+    <div className="admin-row-actions">
+      <button type="button" className="admin-button admin-button-small admin-button-ghost" onClick={() => setEditing(true)} aria-label={`แก้ไข ${fullName}`}>แก้ไข</button>
+      <form onSubmit={onSubmit} className="admin-row-actions">
+        <input type="hidden" name="studentId" value={studentId} />
+        <button type="submit" name="op" value={isActive ? "deactivate" : "activate"} disabled={pending} className="admin-button admin-button-small admin-button-ghost" aria-label={`${isActive ? "ซ่อน" : "แสดง"} ${fullName}`}>{isActive ? "ซ่อน" : "แสดง"}</button>
+        <button type="submit" name="op" value="delete" disabled={pending} className="admin-button admin-button-small admin-button-ghost admin-danger-text" aria-label={`ลบ ${fullName}`}>ลบ</button>
+      </form>
+      {/* Outside the row form: events bubble through the modal's portal, so a nested form would also submit this one. */}
+      <EditStudentModal student={student} programs={programs} open={editing} onClose={closeEdit} />
+    </div>
   );
 }

@@ -18,8 +18,10 @@ import {
 } from "@/lib/donation-form";
 import { useConfirm } from "@/app/components/feedback";
 import ThaiQr from "@/app/components/promptpay-qr";
-import type { QrTarget } from "@/lib/promptpay";
+import { renderQrImage, saveBlob } from "@/app/components/qr-download";
+import { thaiQrPayload, type QrTarget } from "@/lib/promptpay";
 import { submitDonation } from "./actions";
+import StudentPicker, { type StudentChoice } from "./student-picker";
 
 export type FundOption = {
   fundCode: string;
@@ -32,9 +34,46 @@ export type FundOption = {
   qr: QrTarget | null;
 };
 
-export type StudentChoice = { fullName: string; studentCode: string | null; yearLevel: number | null };
+export type { StudentChoice };
 
 const FIELD_ORDER: FieldName[] = ["fundCode", "studentRecipientName", "studentRecipientCode", "amount", "donorType", "donorPrefix", "donorName", "taxId", "phone", "email", "transferDate", "transferTime", "slip", "pdpaConsent"];
+function DownloadIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 4v11m-4-4 4 4 4-4M5 20h14" />
+    </svg>
+  );
+}
+
+/** Saves the fund's QR (with logo, account and amount) as a PNG, to open later in a banking app. */
+function SaveQrButton({ fund, qr, amount }: { fund: FundOption; qr: QrTarget; amount: string | null }) {
+  const { message } = App.useApp();
+  const [saving, setSaving] = useState(false);
+  async function save() {
+    setSaving(true);
+    try {
+      const blob = await renderQrImage({
+        payload: thaiQrPayload(qr, amount),
+        fundName: fund.fundNameTh,
+        accountName: fund.bankAccountName,
+        accountLine: qr.type === "PROMPTPAY" ? `พร้อมเพย์ ${qr.promptpayId}` : `${fund.bankName} · ${fund.bankAccountNo}`,
+        amount: amount ? formatBaht(amount) : null,
+      });
+      saveBlob(blob, `QR-บริจาค-${fund.fundCode}${amount ? `-${amount}` : ""}.png`);
+      message.success("บันทึก QR Code แล้ว เปิดในแอปธนาคารด้วยเมนูสแกนจากรูปภาพได้");
+    } catch {
+      message.error("บันทึก QR Code ไม่สำเร็จ กรุณาลองใหม่ หรือแคปหน้าจอแทน");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <button type="button" className="donate-button donate-button-ghost donate-qr-save" onClick={save} disabled={saving}>
+      <DownloadIcon /> {saving ? "กำลังบันทึก…" : "บันทึก QR Code"}
+    </button>
+  );
+}
+
 const formatBaht = (amount: string) => Number(amount).toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function Field({ id, label, error, hint, required, children }: { id: string; label: string; error?: string; hint?: string; required?: boolean; children: ReactNode }) {
@@ -244,14 +283,7 @@ function DonateFormInner({ funds: fundOptions, students, initialFund, onReset }:
           {fund.requiresStudentName && students.length > 0 && (
             <div className="donate-student">
               <Field id="studentRecipientName" label="เลือกนิสิตผู้รับทุน" required error={errors.studentRecipientName}>
-                <select id="studentRecipientName" data-field="studentRecipientName" value={fields.studentRecipientName} onChange={(e) => update("studentRecipientName", e.target.value)} aria-invalid={!!errors.studentRecipientName} aria-describedby={describedBy("studentRecipientName")}>
-                  <option value="">เลือกรายชื่อนิสิต</option>
-                  {students.map((student) => (
-                    <option key={student.fullName} value={student.fullName}>
-                      {student.fullName}{student.yearLevel ? ` · ชั้นปีที่ ${student.yearLevel}` : ""}{student.studentCode ? ` · ${student.studentCode}` : ""}
-                    </option>
-                  ))}
-                </select>
+                <StudentPicker id="studentRecipientName" students={students} value={fields.studentRecipientName} onChange={(name) => update("studentRecipientName", name)} invalid={!!errors.studentRecipientName} describedBy={describedBy("studentRecipientName")} />
               </Field>
             </div>
           )}
@@ -302,6 +334,7 @@ function DonateFormInner({ funds: fundOptions, students, initialFund, onReset }:
               <div className="donate-qr">
                 <ThaiQr target={fund.qr} amount={amount} size={210} caption={fund.qr.type === "BANK_ACCOUNT" ? fund.bankName : undefined} />
                 <p>{amount ? `QR นี้ระบุยอด ${formatBaht(amount)} บาทไว้แล้ว` : "เลือกจำนวนเงินก่อน QR จะระบุยอดให้อัตโนมัติ"}</p>
+                <SaveQrButton fund={fund} qr={fund.qr} amount={amount} />
               </div>
             )}
             <div className="donate-bank">

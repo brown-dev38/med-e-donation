@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Document, Image, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
 import { pdfThai } from "./certificate-pdf"; // also registers the Thai font
-import type { ExportBatch } from "./edonation-export";
+import { unreadableNote, type ExportBatch } from "./edonation-export";
 import { formatAmount, thaiLongDate } from "./thai-text";
 
 const GREEN = "#204d3c";
@@ -14,6 +14,8 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 10 },
   logo: { width: 30, height: 33, objectFit: "contain" },
   title: { fontSize: 14, color: GREEN },
+  warning: { marginBottom: 8, fontSize: 9, color: "#b8432a" },
+  unreadable: { color: "#b8432a", backgroundColor: "#fbe6e1" },
   sub: { fontSize: 8.5, color: MUTED },
   table: { borderWidth: 0.7, borderColor: LINE },
   row: { flexDirection: "row", borderBottomWidth: 0.7, borderColor: LINE },
@@ -47,7 +49,7 @@ const cellStyle = (index: number) => {
 const shortDate = (date: Date) => date.toLocaleDateString("th-TH", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
 
 /** A4 landscape list of one export batch, with signature lines for handing it to the finance office. */
-export async function buildExportPdf({ batch, rows }: ExportBatch) {
+export async function buildExportPdf({ batch, rows, unreadable }: ExportBatch) {
   const logo = await readFile(path.join(process.cwd(), "public/images/LogoMed2.png"));
   const exportedAt = `${thaiLongDate(batch.exportedAt)} เวลา ${batch.exportedAt.toLocaleTimeString("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" })} น.`;
 
@@ -63,6 +65,7 @@ export async function buildExportPdf({ batch, rows }: ExportBatch) {
           </View>
         </View>
 
+        {unreadable > 0 && <Text style={styles.warning}>{pdfThai(unreadableNote(unreadable))}</Text>}
         <View style={styles.table}>
           <View style={[styles.row, styles.head]} fixed>
             {COLUMNS.map((column, index) => <Text key={column.title} style={cellStyle(index)}>{pdfThai(column.title)}</Text>)}
@@ -70,7 +73,7 @@ export async function buildExportPdf({ batch, rows }: ExportBatch) {
           {rows.map((row) => (
             <View key={row.referenceNo} style={styles.row} wrap={false}>
               <Text style={cellStyle(0)}>{row.no}</Text>
-              <Text style={cellStyle(1)}>{row.taxId}</Text>
+              <Text style={row.taxIdUnreadable ? [...cellStyle(1), styles.unreadable] : cellStyle(1)}>{row.taxId}</Text>
               <View style={cellStyle(2)}>
                 <Text>{pdfThai(`${row.prefix} ${row.name}`.trim())}</Text>
                 <Text style={styles.small}>{pdfThai(`${row.donorType} · ${row.fund}${row.student ? ` · นิสิต ${row.student}` : ""}`)}</Text>

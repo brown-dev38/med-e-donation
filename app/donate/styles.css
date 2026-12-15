@@ -163,3 +163,24 @@
 .donate-confirm dt { color: var(--muted); }
 .donate-confirm dd { margin: 0; color: var(--foreground); font-weight: 550; overflow-wrap: anywhere; }
 @media (max-width: 480px) { .donate-confirm dl > div { grid-template-columns: 1fr; gap: 0; } }
+.donate-qr-save { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 210px; max-width: 100%; }
+
+/* Student picker (searchable) */
+.sp { position: relative; }
+.sp-input { position: relative; }
+.sp-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: #8a9584; pointer-events: none; }
+.donate-field .sp-input input { padding-left: 40px; padding-right: 40px; }
+.sp-clear { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; border: 0; border-radius: 50%; background: transparent; color: #7b8776; font-size: 20px; line-height: 1; cursor: pointer; }
+.sp-clear:hover { background: #f0f4ec; }
+.sp-list { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 6px); max-height: 320px; overflow-y: auto; margin: 0; padding: 6px; list-style: none; border: 1px solid #dbe4da; border-radius: 12px; background: #fff; box-shadow: 0 12px 32px #1c2d2414; }
+.sp-group { position: sticky; top: -6px; margin: 0 -6px; padding: 8px 14px 6px; background: #f6f9f4; color: #32745b; font-size: 12px; font-weight: 650; }
+.sp-option { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border-radius: 8px; cursor: pointer; }
+.sp-option strong { font-size: 14px; font-weight: 550; }
+.sp-option span { color: #6f7d68; font-size: 12px; }
+.sp-option.is-active { background: #eef5ea; }
+.sp-option[aria-selected="true"] strong { color: #32745b; }
+.sp-option[aria-selected="true"] strong::after { content: " ✓"; }
+.sp-empty, .sp-more { padding: 12px; color: #7b8776; font-size: 13px; text-align: center; }
+.sp-more { font-size: 12px; border-top: 1px dashed #e1e8dc; margin-top: 4px; }
+.sp-selected { margin: 8px 0 0; padding: 8px 12px; border-radius: 10px; background: #eef5ea; color: #2f5f3f; font-size: 13px; }
+.sp-selected strong { font-weight: 600; }

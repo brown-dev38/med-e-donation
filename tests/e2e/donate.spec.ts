@@ -43,14 +43,18 @@ test.afterEach(async () => {
 test.afterAll(() => prisma.$disconnect());
 
 /**
- * The recipient field depends on the database: a dropdown when admins have listed students,
+ * The recipient field depends on the database: a searchable list when admins have listed students,
  * a free-text field otherwise. Fills whichever is shown and returns the name that will be saved.
  */
 async function chooseStudent(page: Page) {
-  const list = page.locator("select#studentRecipientName");
-  if (await list.count()) {
-    await list.selectOption({ index: 1 });
-    return list.inputValue();
+  const picker = page.getByRole("combobox", { name: "เลือกนิสิตผู้รับทุน" });
+  if (await picker.count()) {
+    await picker.click();
+    const first = page.getByRole("option").first();
+    const name = (await first.locator("strong").textContent())!.trim();
+    await first.click();
+    await expect(page.locator(".sp-selected")).toContainText(name);
+    return name;
   }
   await page.getByLabel("ชื่อ–นามสกุลนิสิตผู้รับทุน").fill("นิสิต ทดสอบ");
   return "นิสิต ทดสอบ";
@@ -84,7 +88,14 @@ test("donor submits the form with a slip and receives a reference number", async
   await page.getByLabel("เวลาที่โอนเงิน").fill("00:00");
   await page.locator("#slip").setInputFiles({ name: "slip.png", mimeType: "image/png", buffer: PNG });
   await expect(page.getByAltText("ตัวอย่างสลิปโอนเงินที่เลือก")).toBeVisible();
-  await page.getByLabel(/ข้าพเจ้ายินยอม/).check();
+  // Consent is ticked by default; unticking it still blocks the submission.
+  const consent = page.getByLabel(/ข้าพเจ้ายินยอม/);
+  await expect(consent).toBeChecked();
+  await consent.uncheck();
+  await page.getByRole("button", { name: "ยืนยันการบริจาค" }).click();
+  await expect(page.locator("#pdpaConsent-error")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await consent.check();
   await expect(page.locator(".donate-alert")).toHaveCount(0);
   await page.screenshot({ path: "test-results/donate-filled.png", fullPage: true });
 
